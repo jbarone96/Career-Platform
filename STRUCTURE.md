@@ -418,7 +418,7 @@ career-platform/
 │   │   │   │   ├── profile-form.tsx
 │   │   │   │   ├── preferences-form.tsx
 │   │   │   │   ├── notification-settings.tsx
-│   │   │   │   ├── gmail-connection-card.tsx
+│   │   │   │   ├── gmail-integration-card.tsx
 │   │   │   │   ├── billing-settings.tsx
 │   │   │   │   └── security-settings.tsx
 │   │   │   └── settings.schema.ts
