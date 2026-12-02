@@ -6,7 +6,7 @@ import { getCurrentUser } from "@/server/auth/session";
 import { prisma } from "@/server/db/client";
 
 import {
-  previewGmailSync,
+  syncGmail,
 } from "@/server/integrations/gmail/gmail.sync";
 
 const syncSchema = z.object({
@@ -63,16 +63,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await previewGmailSync(
-      user.id,
-      integration.id,
-    );
+    const result = await syncGmail(
+    user.id,
+    integration.id,
+  );
 
     return NextResponse.json({
-      success: true,
-      mode: "preview",
-      ...result,
-    });
+    success: true,
+    mode: "import",
+    ...result,
+  });
   } catch (error) {
     console.error(
       "Gmail synchronization failed:",

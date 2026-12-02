@@ -2,23 +2,19 @@ import "server-only";
 
 import { subDays, format } from "date-fns";
 
+import { prisma } from "@/server/db/client";
+
 import { getAuthorizedGmailClient } from "./gmail.auth";
 import { GMAIL_SYNC_CONFIG } from "./gmail.constants";
 import { parseGmailMessage } from "./gmail.parser";
 
-import { extractCompany } from
-  "@/server/email/extraction/company.extractor";
+import {
+  processEmail,
+} from "@/server/email/processing/email.processor";
 
-import { extractRole } from
-  "@/server/email/extraction/role.extractor";
+import type { ParsedGmailMessage } from "./gmail.types";
 
-import { cleanExtractedRole } from
-"@/server/email/matching/matching.utils";
-
-import { classifyEmail } from
-  "@/server/email/classification/classifier";
-
-export async function previewGmailSync(
+export async function syncGmail(
   userId: string,
   integrationId: string,
 ) {
@@ -54,6 +50,7 @@ export async function previewGmailSync(
   ].join(" ");
 
   const messageIds: string[] = [];
+
   let pageToken: string | undefined;
 
   do {
@@ -84,30 +81,54 @@ export async function previewGmailSync(
       GMAIL_SYNC_CONFIG.maxMessagesPerSync
   );
 
-  const classifications: Record<string, number> = {};
+  const uniqueIds = [...new Set(messageIds)];
 
-  const messages: {
-    id: string;
-    subject: string;
-    sender: string | null;
-    receivedAt: string;
-    classification: string;
-    confidence: number;
-    suggestedStatus: string | null;
-    company: string | null;
-    role: string | null;
-  }[] = [];
+  const existingMessages =
+    await prisma.emailMessage.findMany({
+      where: {
+        userId,
+        integrationId,
+        providerMessageId: {
+          in: uniqueIds,
+        },
+      },
+      select: {
+        providerMessageId: true,
+      },
+    });
 
-  let failedMessages = 0;
+  const existingIds = new Set(
+    existingMessages.map(
+      (message) => message.providerMessageId,
+    ),
+  );
+
+  const pendingIds = uniqueIds.filter(
+    (id) => !existingIds.has(id),
+  );
+
+  const summary = {
+    matchedMessages: uniqueIds.length,
+    createdApplications: 0,
+    matchedApplications: 0,
+    needsReview: 0,
+    ignored: 0,
+    duplicates: uniqueIds.length - pendingIds.length,
+    failed: 0,
+    hasMore: Boolean(pageToken),
+    lookbackDays: GMAIL_SYNC_CONFIG.initialLookbackDays,
+  };
+
+  const messages: ParsedGmailMessage[] = [];
 
   const concurrency = GMAIL_SYNC_CONFIG.concurrency;
 
   for (
     let index = 0;
-    index < messageIds.length;
+    index < pendingIds.length;
     index += concurrency
   ) {
-    const batch = messageIds.slice(
+    const batch = pendingIds.slice(
       index,
       index + concurrency,
     );
@@ -120,51 +141,84 @@ export async function previewGmailSync(
           format: "full",
         });
 
-        const message = parseGmailMessage(data);
-        const classification = classifyEmail(message);
-        const company = extractCompany(message);
-
-        const role = cleanExtractedRole(
-          extractRole(message),
-          company,
-        );
-
-        return {
-          id: message.id,
-          subject: message.subject,
-          sender: message.senderEmail,
-          receivedAt: message.receivedAt.toISOString(),
-          classification: classification.type,
-          confidence: classification.confidence,
-          suggestedStatus: classification.suggestedStatus,
-          company,
-          role,
-        };
+        return parseGmailMessage(data);
       }),
     );
 
     for (const result of results) {
-      if (result.status === "rejected") {
-        failedMessages++;
-        continue;
+      if (result.status === "fulfilled") {
+        messages.push(result.value);
+      } else {
+        summary.failed++;
       }
-
-      const message = result.value;
-
-      classifications[message.classification] =
-        (classifications[message.classification] ?? 0) + 1;
-
-      messages.push(message);
     }
   }
 
-  return {
-    matchedMessages: messageIds.length,
-    processedMessages: messages.length,
-    failedMessages,
-    hasMore: Boolean(pageToken),
-    lookbackDays: GMAIL_SYNC_CONFIG.initialLookbackDays,
-    classifications,
-    messages,
-  };
+  // Process older confirmations before newer responses.
+  messages.sort(
+    (a, b) =>
+      a.receivedAt.getTime() - b.receivedAt.getTime(),
+  );
+
+  for (const message of messages) {
+    try {
+      const result = await processEmail({
+        userId,
+        integrationId,
+        message,
+      });
+
+      switch (result) {
+        case "CREATED":
+          summary.createdApplications++;
+          break;
+
+        case "MATCHED":
+          summary.matchedApplications++;
+          break;
+
+        case "REVIEW":
+          summary.needsReview++;
+          break;
+
+        case "IGNORED":
+          summary.ignored++;
+          break;
+
+        case "DUPLICATE":
+          summary.duplicates++;
+          break;
+      }
+    } catch (error) {
+      summary.failed++;
+
+      console.error(
+        "Email processing failed:",
+        error instanceof Error
+          ? error.name
+          : "Unknown error",
+      );
+    }
+  }
+
+  await prisma.emailIntegration.update({
+    where: {
+      userId_id: {
+        userId,
+        id: integrationId,
+      },
+    },
+    data: {
+      ...(summary.failed === 0 && !summary.hasMore
+        ? { lastSyncedAt: new Date() }
+        : {}),
+      lastError: summary.failed
+        ? `${summary.failed} messages failed to process`
+        : summary.hasMore
+          ? "Additional messages remain"
+          : null,
+    },
+  });
+
+  return summary;
 }
