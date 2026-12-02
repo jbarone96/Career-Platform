@@ -38,3 +38,32 @@ export type ApplicationActionResult =
       message: string;
       errors?: Record<string, string[]>;
     };
+
+export interface EditableApplication {
+  id: string;
+
+  company: string;
+  title: string;
+
+  jobUrl: string | null;
+  requisitionId: string | null;
+  description: string | null;
+
+  status: ApplicationStatus;
+  source: ApplicationSource;
+  employmentType: EmploymentType;
+  workLocation: WorkLocation;
+  priority: ApplicationPriority;
+
+  experienceLevel: string;
+  location: string | null;
+
+  salaryMin: number | null;
+  salaryMax: number | null;
+  targetSalary: number | null;
+  currency: string;
+
+  appliedAt: string | null;
+  resumeVersion: string | null;
+  coverLetterUsed: boolean;
+}

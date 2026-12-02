@@ -3,16 +3,22 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Loader2, Plus } from "lucide-react";
+import { Loader2, Plus, Save } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
-import { createApplicationAction } from "@/features/applications/application.actions";
+import {
+  createApplicationAction,
+  updateApplicationAction,
+} from "@/features/applications/application.actions";
+
+import type { EditableApplication } from "@/features/applications/application.types";
 
 import {
+  APPLICATION_STATUS_LABELS,
   sourceOptions,
   employmentOptions,
   workLocationOptions,
@@ -118,16 +124,67 @@ function SelectField({
   );
 }
 
-export function ApplicationForm() {
+interface ApplicationFormProps {
+  application?: EditableApplication;
+}
+
+function toDateTimeInput(value?: string | null) {
+  if (!value) return "";
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return "";
+
+  return date.toISOString().slice(0, 16);
+}
+
+const currencyOptions = [
+  { value: "USD", label: "USD — US Dollar" },
+  { value: "CAD", label: "CAD — Canadian Dollar" },
+  { value: "GBP", label: "GBP — British Pound" },
+  { value: "EUR", label: "EUR — Euro" },
+  { value: "AUD", label: "AUD — Australian Dollar" },
+];
+
+export function ApplicationForm({
+  application,
+}: ApplicationFormProps) {
   const router = useRouter();
+
+  const isEditing = Boolean(application);
+
+  const returnUrl = application
+    ? `/applications/${application.id}`
+    : "/dashboard";
+
+  const initialAppliedAt = toDateTimeInput(
+    application?.appliedAt,
+  );
+
+  const availableCurrencies =
+    application &&
+    !currencyOptions.some(
+      (option) => option.value === application.currency,
+    )
+      ? [
+          ...currencyOptions,
+          {
+            value: application.currency,
+            label: application.currency,
+          },
+        ]
+      : currencyOptions;
 
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
+
   const [errors, setErrors] = useState<
     Record<string, string[]>
   >({});
 
-  const [status, setStatus] = useState("APPLIED");
+  const [status, setStatus] = useState<string>(
+    application?.status ?? "APPLIED",
+  );
 
   async function handleSubmit(
     event: FormEvent<HTMLFormElement>,
@@ -139,27 +196,41 @@ export function ApplicationForm() {
     const formData = new FormData(event.currentTarget);
     const values = Object.fromEntries(formData.entries());
 
-    const appliedAt =
-      typeof values.appliedAt === "string" &&
-      values.appliedAt &&
-      status !== "SAVED"
-        ? new Date(values.appliedAt).toISOString()
-        : undefined;
-
-    const input = {
-      ...values,
-      status,
-      appliedAt,
-      coverLetterUsed:
-        formData.get("coverLetterUsed") === "on",
-    };
-
     setPending(true);
     setMessage("");
     setErrors({});
 
     try {
-      const result = await createApplicationAction(input);
+      let appliedAt: string | undefined;
+
+      if (
+        typeof values.appliedAt === "string" &&
+        values.appliedAt &&
+        status !== "SAVED"
+      ) {
+        appliedAt =
+          application?.appliedAt &&
+          values.appliedAt === initialAppliedAt
+            ? application.appliedAt
+            : new Date(
+                `${values.appliedAt}Z`,
+              ).toISOString();
+      }
+
+      const input = {
+        ...values,
+        status,
+        appliedAt,
+        coverLetterUsed:
+          formData.get("coverLetterUsed") === "on",
+      };
+
+      const result = application
+        ? await updateApplicationAction(
+            application.id,
+            input,
+          )
+        : await createApplicationAction(input);
 
       if (!result.success) {
         setMessage(result.message);
@@ -167,7 +238,7 @@ export function ApplicationForm() {
         return;
       }
 
-      router.push("/dashboard");
+      router.push(returnUrl);
       router.refresh();
     } catch {
       setMessage(
@@ -201,6 +272,7 @@ export function ApplicationForm() {
             label="Company"
             placeholder="e.g. Netflix"
             required
+            defaultValue={application?.company ?? ""}
             errors={errors.company}
           />
 
@@ -209,6 +281,7 @@ export function ApplicationForm() {
             label="Job title"
             placeholder="Senior Software Engineer"
             required
+            defaultValue={application?.title ?? ""}
             errors={errors.title}
           />
 
@@ -217,6 +290,7 @@ export function ApplicationForm() {
             label="Job posting URL"
             type="url"
             placeholder="https://..."
+            defaultValue={application?.jobUrl ?? ""}
             errors={errors.jobUrl}
           />
 
@@ -224,6 +298,9 @@ export function ApplicationForm() {
             name="requisitionId"
             label="Requisition ID"
             placeholder="Optional"
+            defaultValue={
+              application?.requisitionId ?? ""
+            }
             errors={errors.requisitionId}
           />
         </div>
@@ -239,18 +316,39 @@ export function ApplicationForm() {
               onChange={(event) =>
                 setStatus(event.target.value)
               }
-              className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              aria-invalid={!!errors.status?.length}
+              className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20"
             >
-              <option value="APPLIED">Applied</option>
-              <option value="SAVED">Saved</option>
+              {Object.entries(APPLICATION_STATUS_LABELS)
+                .filter(([value]) =>
+                  isEditing
+                    ? true
+                    : ["APPLIED", "SAVED"].includes(value),
+                )
+                .map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
             </select>
+
+            {errors.status?.map((error, index) => (
+              <p
+                key={index}
+                className="text-xs text-danger"
+              >
+                {error}
+              </p>
+            ))}
           </div>
 
           <SelectField
             name="source"
             label="Application source"
             options={sourceOptions}
-            defaultValue="LINKEDIN"
+            defaultValue={
+              application?.source ?? "LINKEDIN"
+            }
             errors={errors.source}
           />
 
@@ -258,7 +356,9 @@ export function ApplicationForm() {
             name="priority"
             label="Priority"
             options={priorityOptions}
-            defaultValue="MEDIUM"
+            defaultValue={
+              application?.priority ?? "MEDIUM"
+            }
             errors={errors.priority}
           />
 
@@ -266,7 +366,9 @@ export function ApplicationForm() {
             name="employmentType"
             label="Employment type"
             options={employmentOptions}
-            defaultValue="FULL_TIME"
+            defaultValue={
+              application?.employmentType ?? "FULL_TIME"
+            }
             errors={errors.employmentType}
           />
 
@@ -274,7 +376,9 @@ export function ApplicationForm() {
             name="workLocation"
             label="Work arrangement"
             options={workLocationOptions}
-            defaultValue="UNKNOWN"
+            defaultValue={
+              application?.workLocation ?? "UNKNOWN"
+            }
             errors={errors.workLocation}
           />
 
@@ -282,7 +386,9 @@ export function ApplicationForm() {
             name="experienceLevel"
             label="Experience level"
             options={experienceOptions}
-            defaultValue="UNKNOWN"
+            defaultValue={
+              application?.experienceLevel ?? "UNKNOWN"
+            }
             errors={errors.experienceLevel}
           />
         </div>
@@ -291,6 +397,7 @@ export function ApplicationForm() {
           name="location"
           label="Job location"
           placeholder="e.g. United States"
+          defaultValue={application?.location ?? ""}
           errors={errors.location}
         />
 
@@ -303,11 +410,16 @@ export function ApplicationForm() {
             id="description"
             name="description"
             placeholder="Paste the job description here..."
+            defaultValue={application?.description ?? ""}
+            aria-invalid={!!errors.description?.length}
             rows={6}
           />
 
           {errors.description?.map((error, index) => (
-            <p key={index} className="text-xs text-danger">
+            <p
+              key={index}
+              className="text-xs text-danger"
+            >
               {error}
             </p>
           ))}
@@ -333,6 +445,9 @@ export function ApplicationForm() {
             label="Minimum annual salary"
             type="number"
             placeholder="150000"
+            defaultValue={
+              application?.salaryMin?.toString() ?? ""
+            }
             errors={errors.salaryMin}
           />
 
@@ -341,6 +456,9 @@ export function ApplicationForm() {
             label="Maximum annual salary"
             type="number"
             placeholder="200000"
+            defaultValue={
+              application?.salaryMax?.toString() ?? ""
+            }
             errors={errors.salaryMax}
           />
 
@@ -349,6 +467,9 @@ export function ApplicationForm() {
             label="Target annual salary"
             type="number"
             placeholder="175000"
+            defaultValue={
+              application?.targetSalary?.toString() ?? ""
+            }
             errors={errors.targetSalary}
           />
         </div>
@@ -357,14 +478,10 @@ export function ApplicationForm() {
           <SelectField
             name="currency"
             label="Currency"
-            defaultValue="USD"
-            options={[
-              { value: "USD", label: "USD — US Dollar" },
-              { value: "CAD", label: "CAD — Canadian Dollar" },
-              { value: "GBP", label: "GBP — British Pound" },
-              { value: "EUR", label: "EUR — Euro" },
-              { value: "AUD", label: "AUD — Australian Dollar" },
-            ]}
+            defaultValue={
+              application?.currency ?? "USD"
+            }
+            options={availableCurrencies}
             errors={errors.currency}
           />
         </div>
@@ -384,19 +501,23 @@ export function ApplicationForm() {
         </div>
 
         <div className="grid gap-5 md:grid-cols-2">
-          {status !== "SAVED" && (
+          <div hidden={status === "SAVED"}>
             <Field
               name="appliedAt"
-              label="Application date and time"
+              label="Application date and time (UTC)"
               type="datetime-local"
+              defaultValue={initialAppliedAt}
               errors={errors.appliedAt}
             />
-          )}
+          </div>
 
           <Field
             name="resumeVersion"
             label="Resume version"
             placeholder="e.g. Frontend Resume v2"
+            defaultValue={
+              application?.resumeVersion ?? ""
+            }
             errors={errors.resumeVersion}
           />
         </div>
@@ -405,6 +526,9 @@ export function ApplicationForm() {
           <input
             type="checkbox"
             name="coverLetterUsed"
+            defaultChecked={
+              application?.coverLetterUsed ?? false
+            }
             className="size-4 accent-indigo-500"
           />
 
@@ -412,17 +536,30 @@ export function ApplicationForm() {
         </label>
 
         <div className="space-y-2">
-          <Label htmlFor="notes">Notes</Label>
+          <Label htmlFor="notes">
+            {isEditing ? "Add a note" : "Notes"}
+          </Label>
 
           <Textarea
             id="notes"
             name="notes"
             rows={4}
             placeholder="Recruiter details, application context, follow-up plans..."
+            aria-invalid={!!errors.notes?.length}
           />
 
+          {isEditing && (
+            <p className="text-xs text-muted-foreground">
+              New notes are added to the existing
+              application history.
+            </p>
+          )}
+
           {errors.notes?.map((error, index) => (
-            <p key={index} className="text-xs text-danger">
+            <p
+              key={index}
+              className="text-xs text-danger"
+            >
               {error}
             </p>
           ))}
@@ -440,7 +577,7 @@ export function ApplicationForm() {
 
       <div className="flex items-center justify-end gap-3">
         <Link
-          href="/dashboard"
+          href={returnUrl}
           className="inline-flex h-10 items-center rounded-lg border border-border px-4 text-sm font-medium hover:bg-surface-hover"
         >
           Cancel
@@ -453,13 +590,19 @@ export function ApplicationForm() {
         >
           {pending ? (
             <Loader2 className="size-4 animate-spin" />
+          ) : isEditing ? (
+            <Save className="size-4" />
           ) : (
             <Plus className="size-4" />
           )}
 
           {pending
-            ? "Creating application..."
-            : "Create application"}
+            ? isEditing
+              ? "Saving changes..."
+              : "Creating application..."
+            : isEditing
+              ? "Save changes"
+              : "Create application"}
         </Button>
       </div>
     </form>

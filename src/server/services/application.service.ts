@@ -4,6 +4,8 @@ import {
   createApplicationRecord,
   getApplications,
   getApplicationById,
+  updateApplicationRecord,
+  archiveApplicationRecord,
 } from "@/server/repositories/application.repository";
 
 import { createApplicationSchema } from "@/features/applications/application.schema";
@@ -52,4 +54,28 @@ export async function getApplication(
   applicationId: string,
 ) {
   return getApplicationById(userId, applicationId);
+}
+
+export async function updateApplication(
+  userId: string,
+  applicationId: string,
+  input: unknown,
+) {
+  const data = createApplicationSchema.parse(input);
+
+  return updateApplicationRecord(
+    userId,
+    applicationId,
+    data,
+  );
+}
+
+export async function archiveApplication(
+  userId: string,
+  applicationId: string,
+) {
+  return archiveApplicationRecord(
+    userId,
+    applicationId,
+  );
 }

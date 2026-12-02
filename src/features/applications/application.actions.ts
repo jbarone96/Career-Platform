@@ -4,9 +4,55 @@ import { revalidatePath } from "next/cache";
 import { ZodError } from "zod";
 
 import { requireUser } from "@/server/auth/require-user";
-import { createApplication } from "@/server/services/application.service";
+
+import {
+  createApplication,
+  updateApplication,
+  archiveApplication,
+} from "@/server/services/application.service";
 
 import type { ApplicationActionResult } from "./application.types";
+
+function revalidateApplicationPaths(applicationId?: string) {
+  revalidatePath("/dashboard");
+  revalidatePath("/applications");
+  revalidatePath("/companies");
+  revalidatePath("/analytics");
+  revalidatePath("/goals");
+
+  if (applicationId) {
+    revalidatePath(`/applications/${applicationId}`);
+    revalidatePath(`/applications/${applicationId}/edit`);
+  }
+}
+
+function handleApplicationError(
+  error: unknown,
+  operation: string,
+): ApplicationActionResult {
+  if (error instanceof ZodError) {
+    const errors: Record<string, string[]> = {};
+
+    for (const issue of error.issues) {
+      const field = String(issue.path[0] ?? "form");
+
+      (errors[field] ??= []).push(issue.message);
+    }
+
+    return {
+      success: false,
+      message: "Please correct the highlighted fields.",
+      errors,
+    };
+  }
+
+  console.error(`Application ${operation} failed`, error);
+
+  return {
+    success: false,
+    message: `Unable to ${operation} application. Please try again.`,
+  };
+}
 
 export async function createApplicationAction(
   input: unknown,
@@ -19,37 +65,66 @@ export async function createApplicationAction(
       input,
     );
 
-    revalidatePath("/dashboard");
-    revalidatePath("/applications");
-    revalidatePath("/companies");
-    revalidatePath("/analytics");
+    revalidateApplicationPaths(application.id);
 
     return {
       success: true,
       applicationId: application.id,
     };
   } catch (error) {
-    if (error instanceof ZodError) {
-      const errors: Record<string, string[]> = {};
+    return handleApplicationError(error, "create");
+  }
+}
 
-      for (const issue of error.issues) {
-        const field = String(issue.path[0] ?? "form");
+export async function updateApplicationAction(
+  applicationId: string,
+  input: unknown,
+): Promise<ApplicationActionResult> {
+  const user = await requireUser();
 
-        (errors[field] ??= []).push(issue.message);
-      }
+  try {
+    const application = await updateApplication(
+      user.id,
+      applicationId,
+      input,
+    );
 
+    revalidateApplicationPaths(application.id);
+
+    return {
+      success: true,
+      applicationId: application.id,
+    };
+  } catch (error) {
+    return handleApplicationError(error, "update");
+  }
+}
+
+export async function archiveApplicationAction(
+  applicationId: string,
+): Promise<ApplicationActionResult> {
+  const user = await requireUser();
+
+  try {
+    const archived = await archiveApplication(
+      user.id,
+      applicationId,
+    );
+
+    if (!archived) {
       return {
         success: false,
-        message: "Please correct the highlighted fields.",
-        errors,
+        message: "Application not found or already archived.",
       };
     }
 
-    console.error("Application creation failed", error);
+    revalidateApplicationPaths(applicationId);
 
     return {
-      success: false,
-      message: "Unable to create application. Please try again.",
+      success: true,
+      applicationId,
     };
+  } catch (error) {
+    return handleApplicationError(error, "archive");
   }
 }
