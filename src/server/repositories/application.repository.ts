@@ -2,17 +2,95 @@ import "server-only";
 
 import { prisma } from "@/server/db/client";
 
+import type { ApplicationStatus } from "@/generated/prisma/enums";
 import type { CreateApplicationData } from "@/features/applications/application.schema";
+
+const RESPONSE_STATUSES: ApplicationStatus[] = [
+  "ACKNOWLEDGED",
+  "SCREENING",
+  "INTERVIEWING",
+  "ASSESSMENT",
+  "FINAL_ROUND",
+  "OFFER",
+  "ACCEPTED",
+  "REJECTED",
+];
+
+const INTERVIEW_STATUSES: ApplicationStatus[] = [
+  "INTERVIEWING",
+  "FINAL_ROUND",
+];
+
+const OFFER_STATUSES: ApplicationStatus[] = [
+  "OFFER",
+  "ACCEPTED",
+];
+
+interface ApplicationMilestones {
+  status: ApplicationStatus;
+  appliedAt: Date | null;
+  firstResponseAt: Date | null;
+  firstInterviewAt: Date | null;
+  offerReceivedAt: Date | null;
+  rejectedAt: Date | null;
+  acceptedAt: Date | null;
+  withdrawnAt: Date | null;
+}
+
+function normalize(value: string) {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function getStatusMilestones(
+  existing: ApplicationMilestones,
+  status: ApplicationStatus,
+  now: Date,
+) {
+  const changed = existing.status !== status;
+
+  return {
+    appliedAt:
+      existing.appliedAt ??
+      (changed && status !== "SAVED" ? now : null),
+
+    firstResponseAt:
+      existing.firstResponseAt ??
+      (changed && RESPONSE_STATUSES.includes(status)
+        ? now
+        : null),
+
+    firstInterviewAt:
+      existing.firstInterviewAt ??
+      (changed && INTERVIEW_STATUSES.includes(status)
+        ? now
+        : null),
+
+    offerReceivedAt:
+      existing.offerReceivedAt ??
+      (changed && OFFER_STATUSES.includes(status)
+        ? now
+        : null),
+
+    rejectedAt:
+      existing.rejectedAt ??
+      (changed && status === "REJECTED" ? now : null),
+
+    acceptedAt:
+      existing.acceptedAt ??
+      (changed && status === "ACCEPTED" ? now : null),
+
+    withdrawnAt:
+      existing.withdrawnAt ??
+      (changed && status === "WITHDRAWN" ? now : null),
+  };
+}
 
 export async function createApplicationRecord(
   userId: string,
   data: CreateApplicationData,
 ) {
   return prisma.$transaction(async (tx) => {
-    const normalizedName = data.company
-      .trim()
-      .replace(/\s+/g, " ")
-      .toLowerCase();
+    const normalizedName = normalize(data.company);
 
     const company = await tx.company.upsert({
       where: {
@@ -24,30 +102,35 @@ export async function createApplicationRecord(
       update: {},
       create: {
         userId,
-        name: data.company,
+        name: data.company.trim(),
         normalizedName,
       },
     });
 
     const now = new Date();
 
-    const appliedAt =
-      data.status === "SAVED"
-        ? null
-        : data.appliedAt
-          ? new Date(data.appliedAt)
-          : now;
+    const milestones = getStatusMilestones(
+      {
+        status: "SAVED",
+        appliedAt: null,
+        firstResponseAt: null,
+        firstInterviewAt: null,
+        offerReceivedAt: null,
+        rejectedAt: null,
+        acceptedAt: null,
+        withdrawnAt: null,
+      },
+      data.status,
+      now,
+    );
 
     const application = await tx.application.create({
       data: {
         userId,
         companyId: company.id,
 
-        title: data.title,
-        normalizedTitle: data.title
-          .trim()
-          .replace(/\s+/g, " ")
-          .toLowerCase(),
+        title: data.title.trim(),
+        normalizedTitle: normalize(data.title),
 
         jobUrl: data.jobUrl,
         requisitionId: data.requisitionId,
@@ -69,7 +152,15 @@ export async function createApplicationRecord(
         resumeVersion: data.resumeVersion,
         coverLetterUsed: data.coverLetterUsed,
 
-        appliedAt,
+        ...milestones,
+
+        appliedAt:
+          data.status === "SAVED"
+            ? null
+            : data.appliedAt
+              ? new Date(data.appliedAt)
+              : now,
+
         lastActivityAt: now,
       },
     });
@@ -84,12 +175,12 @@ export async function createApplicationRecord(
       },
     });
 
-    if (data.notes) {
+    if (data.notes?.trim()) {
       await tx.applicationNote.create({
         data: {
           userId,
           applicationId: application.id,
-          content: data.notes,
+          content: data.notes.trim(),
         },
       });
     }
@@ -167,10 +258,7 @@ export async function updateApplicationRecord(
       throw new Error("Application not found");
     }
 
-    const normalizedName = data.company
-      .trim()
-      .replace(/\s+/g, " ")
-      .toLowerCase();
+    const normalizedName = normalize(data.company);
 
     const company = await tx.company.upsert({
       where: {
@@ -190,20 +278,11 @@ export async function updateApplicationRecord(
     const now = new Date();
     const statusChanged = existing.status !== data.status;
 
-    const responseStatuses = [
-      "SCREENING",
-      "INTERVIEWING",
-      "ASSESSMENT",
-      "FINAL_ROUND",
-      "OFFER",
-      "ACCEPTED",
-      "REJECTED",
-    ];
-
-    const interviewStatuses = [
-      "INTERVIEWING",
-      "FINAL_ROUND",
-    ];
+    const milestones = getStatusMilestones(
+      existing,
+      data.status,
+      now,
+    );
 
     const application = await tx.application.update({
       where: {
@@ -211,15 +290,14 @@ export async function updateApplicationRecord(
           userId,
           id: applicationId,
         },
+        archivedAt: null,
+        updatedAt: existing.updatedAt,
       },
       data: {
         companyId: company.id,
 
         title: data.title.trim(),
-        normalizedTitle: data.title
-          .trim()
-          .replace(/\s+/g, " ")
-          .toLowerCase(),
+        normalizedTitle: normalize(data.title),
 
         jobUrl: data.jobUrl ?? null,
         requisitionId: data.requisitionId || null,
@@ -241,49 +319,11 @@ export async function updateApplicationRecord(
         resumeVersion: data.resumeVersion || null,
         coverLetterUsed: data.coverLetterUsed,
 
+        ...milestones,
+
         appliedAt: data.appliedAt
           ? new Date(data.appliedAt)
-          : existing.appliedAt ??
-            (data.status === "SAVED" ? null : now),
-
-        firstResponseAt:
-          existing.firstResponseAt ??
-          (statusChanged &&
-          responseStatuses.includes(data.status)
-            ? now
-            : null),
-
-        firstInterviewAt:
-          existing.firstInterviewAt ??
-          (statusChanged &&
-          interviewStatuses.includes(data.status)
-            ? now
-            : null),
-
-        offerReceivedAt:
-          existing.offerReceivedAt ??
-          (statusChanged &&
-          ["OFFER", "ACCEPTED"].includes(data.status)
-            ? now
-            : null),
-
-        rejectedAt:
-          existing.rejectedAt ??
-          (statusChanged && data.status === "REJECTED"
-            ? now
-            : null),
-
-        acceptedAt:
-          existing.acceptedAt ??
-          (statusChanged && data.status === "ACCEPTED"
-            ? now
-            : null),
-
-        withdrawnAt:
-          existing.withdrawnAt ??
-          (statusChanged && data.status === "WITHDRAWN"
-            ? now
-            : null),
+          : milestones.appliedAt,
 
         lastActivityAt: now,
       },
@@ -316,10 +356,108 @@ export async function updateApplicationRecord(
   });
 }
 
+export async function updateApplicationStatusRecord(
+  userId: string,
+  applicationId: string,
+  status: ApplicationStatus,
+  reason?: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.application.findFirst({
+      where: {
+        id: applicationId,
+        userId,
+        archivedAt: null,
+      },
+    });
+
+    if (!existing) {
+      throw new Error("Application not found");
+    }
+
+    if (existing.status === status) {
+      return existing;
+    }
+
+    const now = new Date();
+
+    const milestones = getStatusMilestones(
+      existing,
+      status,
+      now,
+    );
+
+    const application = await tx.application.update({
+      where: {
+        userId_id: {
+          userId,
+          id: applicationId,
+        },
+        archivedAt: null,
+        updatedAt: existing.updatedAt,
+      },
+      data: {
+        status,
+        ...milestones,
+        lastActivityAt: now,
+      },
+    });
+
+    await tx.applicationStatusHistory.create({
+      data: {
+        userId,
+        applicationId,
+        previousStatus: existing.status,
+        newStatus: status,
+        source: "MANUAL",
+        reason:
+          reason?.trim() ||
+          "Application status updated manually",
+        changedAt: now,
+      },
+    });
+
+    return application;
+  });
+}
+
+export async function addApplicationNoteRecord(
+  userId: string,
+  applicationId: string,
+  content: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const result = await tx.application.updateMany({
+      where: {
+        id: applicationId,
+        userId,
+        archivedAt: null,
+      },
+      data: {
+        lastActivityAt: new Date(),
+      },
+    });
+
+    if (result.count === 0) {
+      throw new Error("Application not found");
+    }
+
+    return tx.applicationNote.create({
+      data: {
+        userId,
+        applicationId,
+        content: content.trim(),
+      },
+    });
+  });
+}
+
 export async function archiveApplicationRecord(
   userId: string,
   applicationId: string,
 ) {
+  const now = new Date();
+
   const result = await prisma.application.updateMany({
     where: {
       id: applicationId,
@@ -327,8 +465,8 @@ export async function archiveApplicationRecord(
       archivedAt: null,
     },
     data: {
-      archivedAt: new Date(),
-      lastActivityAt: new Date(),
+      archivedAt: now,
+      lastActivityAt: now,
     },
   });
 

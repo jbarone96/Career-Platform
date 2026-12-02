@@ -8,21 +8,28 @@ import { requireUser } from "@/server/auth/require-user";
 import {
   createApplication,
   updateApplication,
+  updateApplicationStatus,
+  addApplicationNote,
   archiveApplication,
 } from "@/server/services/application.service";
 
 import type { ApplicationActionResult } from "./application.types";
 
-function revalidateApplicationPaths(applicationId?: string) {
+function revalidateApplicationPaths(
+  applicationId?: string,
+) {
   revalidatePath("/dashboard");
   revalidatePath("/applications");
   revalidatePath("/companies");
   revalidatePath("/analytics");
   revalidatePath("/goals");
+  revalidatePath("/interviews");
 
   if (applicationId) {
     revalidatePath(`/applications/${applicationId}`);
-    revalidatePath(`/applications/${applicationId}/edit`);
+    revalidatePath(
+      `/applications/${applicationId}/edit`,
+    );
   }
 }
 
@@ -46,11 +53,14 @@ function handleApplicationError(
     };
   }
 
-  console.error(`Application ${operation} failed`, error);
+  console.error(
+    `Application ${operation} failed`,
+    error,
+  );
 
   return {
     success: false,
-    message: `Unable to ${operation} application. Please try again.`,
+    message: `Unable to ${operation} application. Please refresh and try again.`,
   };
 }
 
@@ -100,6 +110,61 @@ export async function updateApplicationAction(
   }
 }
 
+export async function updateApplicationStatusAction(
+  applicationId: string,
+  input: unknown,
+): Promise<ApplicationActionResult> {
+  const user = await requireUser();
+
+  try {
+    const application =
+      await updateApplicationStatus(
+        user.id,
+        applicationId,
+        input,
+      );
+
+    revalidateApplicationPaths(application.id);
+
+    return {
+      success: true,
+      applicationId: application.id,
+    };
+  } catch (error) {
+    return handleApplicationError(
+      error,
+      "update the status of",
+    );
+  }
+}
+
+export async function addApplicationNoteAction(
+  applicationId: string,
+  input: unknown,
+): Promise<ApplicationActionResult> {
+  const user = await requireUser();
+
+  try {
+    await addApplicationNote(
+      user.id,
+      applicationId,
+      input,
+    );
+
+    revalidateApplicationPaths(applicationId);
+
+    return {
+      success: true,
+      applicationId,
+    };
+  } catch (error) {
+    return handleApplicationError(
+      error,
+      "add a note to",
+    );
+  }
+}
+
 export async function archiveApplicationAction(
   applicationId: string,
 ): Promise<ApplicationActionResult> {
@@ -114,7 +179,8 @@ export async function archiveApplicationAction(
     if (!archived) {
       return {
         success: false,
-        message: "Application not found or already archived.",
+        message:
+          "Application not found or already archived.",
       };
     }
 

@@ -1,16 +1,35 @@
 import "server-only";
 
+import { z } from "zod";
+
+import { ApplicationStatus } from "@/generated/prisma/enums";
+
 import {
   createApplicationRecord,
   getApplications,
   getApplicationById,
   updateApplicationRecord,
+  updateApplicationStatusRecord,
+  addApplicationNoteRecord,
   archiveApplicationRecord,
 } from "@/server/repositories/application.repository";
 
 import { createApplicationSchema } from "@/features/applications/application.schema";
 
 import type { ApplicationListItem } from "@/features/applications/application.types";
+
+const updateStatusSchema = z.object({
+  status: z.enum(ApplicationStatus),
+  reason: z.string().trim().max(1000).optional(),
+});
+
+const addNoteSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, "Please enter a note.")
+    .max(10000),
+});
 
 export async function createApplication(
   userId: string,
@@ -42,7 +61,9 @@ export async function listApplications(
     salaryMax: application.salaryMax,
     currency: application.currency,
 
-    appliedAt: application.appliedAt?.toISOString() ?? null,
+    appliedAt:
+      application.appliedAt?.toISOString() ?? null,
+
     updatedAt: application.updatedAt.toISOString(),
     jobUrl: application.jobUrl,
     isFavorite: application.isFavorite,
@@ -67,6 +88,35 @@ export async function updateApplication(
     userId,
     applicationId,
     data,
+  );
+}
+
+export async function updateApplicationStatus(
+  userId: string,
+  applicationId: string,
+  input: unknown,
+) {
+  const data = updateStatusSchema.parse(input);
+
+  return updateApplicationStatusRecord(
+    userId,
+    applicationId,
+    data.status,
+    data.reason,
+  );
+}
+
+export async function addApplicationNote(
+  userId: string,
+  applicationId: string,
+  input: unknown,
+) {
+  const data = addNoteSchema.parse(input);
+
+  return addApplicationNoteRecord(
+    userId,
+    applicationId,
+    data.content,
   );
 }
 

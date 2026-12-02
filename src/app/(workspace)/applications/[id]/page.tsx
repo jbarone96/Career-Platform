@@ -8,6 +8,7 @@ import {
   BriefcaseBusiness,
   ExternalLink,
   Clock,
+  StickyNote,
 } from "lucide-react";
 
 import { requireUser } from "@/server/auth/require-user";
@@ -15,7 +16,15 @@ import { getApplication } from "@/server/services/application.service";
 
 import { PageContainer } from "@/components/layout/page-container";
 
-import { ApplicationStatusBadge } from "@/features/applications/components/application-status-badge";
+import {
+  ApplicationStatusBadge,
+} from "@/features/applications/components/application-status-badge";
+
+import {
+  ApplicationStatusControl,
+  ApplicationNoteForm,
+  ApplicationArchiveControl,
+} from "@/features/applications/components/application-actions";
 
 import {
   APPLICATION_STATUS_LABELS,
@@ -38,13 +47,70 @@ function formatDate(date: Date | null) {
   }).format(date);
 }
 
+function formatDateTime(date: Date) {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "America/New_York",
+  }).format(date);
+}
+
+function formatLabel(value: string) {
+  return value
+    .toLowerCase()
+    .split("_")
+    .map(
+      (word) =>
+        word.charAt(0).toUpperCase() +
+        word.slice(1),
+    )
+    .join(" ");
+}
+
+function ApplicationDetailSkeleton() {
+  return (
+    <PageContainer>
+      <div className="animate-pulse space-y-6">
+        <div className="h-4 w-32 rounded bg-surface-elevated" />
+
+        <div className="flex items-center gap-4">
+          <div className="size-16 rounded-xl bg-surface-elevated" />
+
+          <div className="space-y-3">
+            <div className="h-8 w-48 rounded bg-surface-elevated" />
+            <div className="h-4 w-64 max-w-full rounded bg-surface-elevated" />
+          </div>
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-3">
+          <div className="space-y-6 xl:col-span-2">
+            <div className="surface-card h-72" />
+            <div className="surface-card h-48" />
+          </div>
+
+          <div className="space-y-6">
+            <div className="surface-card h-52" />
+            <div className="surface-card h-48" />
+          </div>
+        </div>
+      </div>
+    </PageContainer>
+  );
+}
+
 async function ApplicationContent({
   params,
 }: ApplicationPageProps) {
   const user = await requireUser();
   const { id } = await params;
 
-  const application = await getApplication(user.id, id);
+  const application = await getApplication(
+    user.id,
+    id,
+  );
 
   if (!application) {
     notFound();
@@ -74,29 +140,99 @@ async function ApplicationContent({
     },
     {
       label: "Work arrangement",
-      value: WORK_LOCATION_LABELS[application.workLocation],
+      value:
+        WORK_LOCATION_LABELS[
+          application.workLocation
+        ],
     },
     {
       label: "Location",
-      value: application.location || "Not available",
+      value:
+        application.location || "Not available",
     },
     {
       label: "Employment type",
-      value: application.employmentType.replaceAll("_", " "),
+      value: formatLabel(
+        application.employmentType,
+      ),
     },
     {
       label: "Application source",
-      value: APPLICATION_SOURCE_LABELS[application.source],
+      value:
+        APPLICATION_SOURCE_LABELS[
+          application.source
+        ],
     },
     {
       label: "Priority",
-      value: application.priority.replaceAll("_", " "),
+      value: formatLabel(application.priority),
+    },
+    {
+      label: "Experience level",
+      value: formatLabel(
+        application.experienceLevel,
+      ),
     },
     {
       label: "Applied",
       value: formatDate(application.appliedAt),
     },
+    {
+      label: "Requisition ID",
+      value:
+        application.requisitionId ||
+        "Not available",
+    },
+    {
+      label: "Resume version",
+      value:
+        application.resumeVersion ||
+        "Not available",
+    },
+    {
+      label: "Cover letter",
+      value: application.coverLetterUsed
+        ? "Included"
+        : "Not recorded",
+    },
+    {
+      label: "Last activity",
+      value: formatDate(
+        application.lastActivityAt,
+      ),
+    },
   ];
+
+  const milestones = [
+    {
+      label: "Application submitted",
+      date: application.appliedAt,
+    },
+    {
+      label: "First response",
+      date: application.firstResponseAt,
+    },
+    {
+      label: "First interview milestone",
+      date: application.firstInterviewAt,
+    },
+    {
+      label: "Offer received",
+      date: application.offerReceivedAt,
+    },
+    {
+      label: "Offer accepted",
+      date: application.acceptedAt,
+    },
+    {
+      label: "Rejected",
+      date: application.rejectedAt,
+    },
+    {
+      label: "Withdrawn",
+      date: application.withdrawnAt,
+    },
+  ].filter((milestone) => milestone.date !== null);
 
   return (
     <PageContainer>
@@ -108,18 +244,19 @@ async function ApplicationContent({
         All applications
       </Link>
 
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
+        <div className="flex min-w-0 items-center gap-4">
           <div className="flex size-16 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-elevated">
             <BriefcaseBusiness className="size-7 text-brand-accent" />
           </div>
 
-          <div>
-            <h1 className="text-3xl font-semibold tracking-tight">
+          <div className="min-w-0">
+            <h1 className="break-words text-3xl font-semibold tracking-tight">
               {application.company.name}
             </h1>
 
-            <p className="mt-1 text-sm text-muted-foreground">
+            <p className="mt-1 break-words text-sm text-muted-foreground">
               {application.title}
             </p>
 
@@ -131,9 +268,11 @@ async function ApplicationContent({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {application.jobUrl &&
-            /^https?:\/\//i.test(application.jobUrl) && (
+            /^https?:\/\//i.test(
+              application.jobUrl,
+            ) && (
               <a
                 href={application.jobUrl}
                 target="_blank"
@@ -155,109 +294,212 @@ async function ApplicationContent({
         </div>
       </div>
 
-      <section className="surface-card space-y-5 p-6">
-        <h2 className="text-lg font-semibold">
-          Application details
-        </h2>
+      {/* Main content */}
+      <div className="grid items-start gap-6 xl:grid-cols-3">
+        <div className="min-w-0 space-y-6 xl:col-span-2">
+          {/* Application information */}
+          <section className="surface-card space-y-5 p-6">
+            <h2 className="text-lg font-semibold">
+              Application details
+            </h2>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {fields.map((field) => (
-            <div
-              key={field.label}
-              className="rounded-lg border border-border bg-background p-4"
-            >
-              <p className="text-xs text-muted-foreground">
-                {field.label}
-              </p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {fields.map((field) => (
+                <div
+                  key={field.label}
+                  className="min-w-0 rounded-lg border border-border bg-background p-4"
+                >
+                  <p className="text-xs text-muted-foreground">
+                    {field.label}
+                  </p>
 
-              <p className="mt-2 text-sm font-medium">
-                {field.value}
-              </p>
+                  <p className="mt-2 break-words text-sm font-medium">
+                    {field.value}
+                  </p>
+                </div>
+              ))}
             </div>
-          ))}
+          </section>
+
+          {/* Job description */}
+          {application.description && (
+            <section className="surface-card space-y-4 p-6">
+              <h2 className="text-lg font-semibold">
+                Job description
+              </h2>
+
+              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
+                {application.description}
+              </p>
+            </section>
+          )}
+
+          {/* Notes */}
+          <section className="surface-card space-y-5 p-6">
+            <div className="flex items-center gap-2">
+              <StickyNote className="size-5 text-brand-accent" />
+
+              <h2 className="text-lg font-semibold">
+                Notes
+              </h2>
+
+              <span className="text-xs text-muted-foreground">
+                ({application.notes.length})
+              </span>
+            </div>
+
+            <ApplicationNoteForm
+              applicationId={application.id}
+            />
+
+            <div className="border-t border-border pt-5">
+              {application.notes.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No notes have been added to this
+                  application.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {application.notes.map((note) => (
+                    <div
+                      key={note.id}
+                      className="rounded-lg border border-border bg-background p-4"
+                    >
+                      <p className="whitespace-pre-wrap break-words text-sm">
+                        {note.content}
+                      </p>
+
+                      <p className="mt-3 text-xs text-muted-foreground">
+                        {formatDateTime(
+                          note.createdAt,
+                        )}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
         </div>
-      </section>
 
-      {application.description && (
-        <section className="surface-card space-y-4 p-6">
-          <h2 className="text-lg font-semibold">
-            Job description
-          </h2>
+        {/* Status and timeline */}
+        <div className="min-w-0 space-y-6">
+          <ApplicationStatusControl
+            key={`${application.id}-${application.status}`}
+            applicationId={application.id}
+            currentStatus={application.status}
+          />
 
-          <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
-            {application.description}
-          </p>
-        </section>
-      )}
+          {/* Milestones */}
+          <section className="surface-card space-y-5 p-6">
+            <h2 className="text-base font-semibold">
+              Key milestones
+            </h2>
 
-      <section className="surface-card space-y-5 p-6">
-        <h2 className="text-lg font-semibold">
-          Application timeline
-        </h2>
+            {milestones.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No milestones recorded yet.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {milestones.map((milestone) => (
+                  <div
+                    key={milestone.label}
+                    className="flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="text-sm text-muted-foreground">
+                      {milestone.label}
+                    </span>
 
-        {application.statusHistory.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            No status history available.
-          </p>
-        )}
-
-        <div className="space-y-5">
-          {application.statusHistory.map((event) => (
-            <div
-              key={event.id}
-              className="flex items-start gap-4"
-            >
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-brand/10">
-                <Clock className="size-4 text-brand-accent" />
+                    <span className="text-sm font-medium">
+                      {formatDate(milestone.date)}
+                    </span>
+                  </div>
+                ))}
               </div>
+            )}
+          </section>
 
-              <div className="flex-1">
-                <p className="text-sm font-medium">
-                  {event.previousStatus
-                    ? `${APPLICATION_STATUS_LABELS[event.previousStatus]} → `
-                    : ""}
-                  {APPLICATION_STATUS_LABELS[event.newStatus]}
-                </p>
+          {/* Timeline */}
+          <section className="surface-card space-y-5 p-6">
+            <div className="flex items-center gap-2">
+              <Clock className="size-5 text-brand-accent" />
 
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {event.reason || "Status updated"}
-                </p>
-
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {formatDate(event.changedAt)} · {event.source}
-                </p>
-              </div>
+              <h2 className="text-base font-semibold">
+                Application timeline
+              </h2>
             </div>
-          ))}
+
+            {application.statusHistory.length ===
+              0 && (
+              <p className="text-sm text-muted-foreground">
+                No status history available.
+              </p>
+            )}
+
+            <div className="space-y-5">
+              {application.statusHistory.map(
+                (event, index) => (
+                  <div
+                    key={event.id}
+                    className="relative flex items-start gap-3"
+                  >
+                    {index <
+                      application.statusHistory
+                        .length -
+                        1 && (
+                      <div className="absolute bottom-[-20px] left-[15px] top-8 w-px bg-border" />
+                    )}
+
+                    <div className="relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface-elevated">
+                      <Clock className="size-3.5 text-brand-accent" />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <ApplicationStatusBadge
+                        status={event.newStatus}
+                      />
+
+                      {event.previousStatus && (
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Previously{" "}
+                          {
+                            APPLICATION_STATUS_LABELS[
+                              event.previousStatus
+                            ]
+                          }
+                        </p>
+                      )}
+
+                      <p className="mt-2 break-words text-sm">
+                        {event.reason ||
+                          "Status updated"}
+                      </p>
+
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {formatDateTime(
+                          event.changedAt,
+                        )}
+                      </p>
+
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {formatLabel(event.source)}
+                      </p>
+                    </div>
+                  </div>
+                ),
+              )}
+            </div>
+          </section>
         </div>
-      </section>
+      </div>
 
-      <section className="surface-card space-y-4 p-6">
-        <h2 className="text-lg font-semibold">
-          Notes
-        </h2>
-
-        {application.notes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No notes have been added to this application.
-          </p>
-        ) : (
-          application.notes.map((note) => (
-            <div
-              key={note.id}
-              className="rounded-lg border border-border bg-background p-4"
-            >
-              <p className="whitespace-pre-wrap text-sm">
-                {note.content}
-              </p>
-
-              <p className="mt-3 text-xs text-muted-foreground">
-                {formatDate(note.createdAt)}
-              </p>
-            </div>
-          ))
-        )}
-      </section>
+      {/* Archive */}
+      <ApplicationArchiveControl
+        applicationId={application.id}
+        company={application.company.name}
+        title={application.title}
+      />
     </PageContainer>
   );
 }
@@ -266,7 +508,9 @@ export default function ApplicationPage(
   props: ApplicationPageProps,
 ) {
   return (
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={<ApplicationDetailSkeleton />}
+    >
       <ApplicationContent {...props} />
     </Suspense>
   );

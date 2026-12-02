@@ -50,6 +50,21 @@ function formatSalary(application: RecentApplication) {
   );
 }
 
+function getInitials(company: string) {
+  return (
+    company
+      .normalize("NFKC")
+      .replace(/[^\p{L}\p{N}\s]/gu, "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((word) => Array.from(word)[0])
+      .join("")
+      .toUpperCase() || "?"
+  );
+}
+
 export function RecentApplications({
   data,
 }: RecentApplicationsProps) {
@@ -98,15 +113,19 @@ export function RecentApplications({
                 <th className="pb-3 font-medium">
                   Company / Role
                 </th>
+
                 <th className="pb-3 font-medium">
                   Status
                 </th>
+
                 <th className="pb-3 font-medium">
                   Salary
                 </th>
+
                 <th className="pb-3 font-medium">
                   Applied
                 </th>
+
                 <th className="pb-3 text-right font-medium">
                   Details
                 </th>
@@ -119,29 +138,36 @@ export function RecentApplications({
                   application.status,
                 );
 
+                const applicationUrl =
+                  `/applications/${application.id}`;
+
                 return (
                   <tr
                     key={application.id}
-                    className="border-b border-border last:border-0 hover:bg-surface-hover/30"
+                    className="border-b border-border transition-colors last:border-0 hover:bg-surface-hover/30"
                   >
                     <td className="py-4 pr-4">
-                      <div className="flex items-center gap-3">
-                        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-surface-elevated text-xs font-semibold">
-                          {application.company
-                            .slice(0, 2)
-                            .toUpperCase()}
+                      <Link
+                        href={applicationUrl}
+                        aria-label={`View ${application.title} at ${application.company}`}
+                        className="group flex min-w-0 items-center gap-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-surface-elevated text-xs font-semibold transition-colors group-hover:bg-brand/10 group-hover:text-brand-accent">
+                          {getInitials(
+                            application.company,
+                          )}
                         </div>
 
-                        <div>
-                          <p className="font-medium">
+                        <div className="min-w-0">
+                          <p className="font-medium transition-colors group-hover:text-brand-accent">
                             {application.company}
                           </p>
 
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                          <p className="mt-0.5 text-xs text-muted-foreground transition-colors group-hover:text-foreground">
                             {application.title}
                           </p>
                         </div>
-                      </div>
+                      </Link>
                     </td>
 
                     <td className="py-4 pr-4">
@@ -173,9 +199,9 @@ export function RecentApplications({
 
                     <td className="py-4 text-right">
                       <Link
-                        href={`/applications/${application.id}`}
+                        href={applicationUrl}
                         aria-label={`View ${application.company} application`}
-                        className="inline-flex rounded-md p-2 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                        className="inline-flex rounded-md p-2 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ArrowUpRight className="size-4" />
                       </Link>
