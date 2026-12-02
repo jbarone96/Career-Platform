@@ -6,3 +6,937 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+// ==================================================
+// ENUMS
+// ==================================================
+
+enum ApplicationStatus {
+  SAVED
+  APPLIED
+  ACKNOWLEDGED
+  SCREENING
+  INTERVIEWING
+  ASSESSMENT
+  FINAL_ROUND
+  OFFER
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  GHOSTED
+}
+
+enum ApplicationSource {
+  LINKEDIN
+  INDEED
+  GLASSDOOR
+  COMPANY_WEBSITE
+  REFERRAL
+  RECRUITER
+  WELLFOUND
+  ZIPRECRUITER
+  BUILTIN
+  OTHER
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  FREELANCE
+  INTERNSHIP
+  TEMPORARY
+  OTHER
+}
+
+enum WorkLocation {
+  REMOTE
+  HYBRID
+  ONSITE
+  UNKNOWN
+}
+
+enum ExperienceLevel {
+  INTERN
+  ENTRY
+  MID
+  SENIOR
+  STAFF
+  PRINCIPAL
+  LEAD
+  MANAGER
+  DIRECTOR
+  EXECUTIVE
+  UNKNOWN
+}
+
+enum ApplicationPriority {
+  LOW
+  MEDIUM
+  HIGH
+  DREAM_JOB
+}
+
+enum StatusChangeSource {
+  MANUAL
+  EMAIL
+  IMPORT
+  SYSTEM
+}
+
+enum InterviewStage {
+  RECRUITER_SCREEN
+  HIRING_MANAGER
+  TECHNICAL_SCREEN
+  LIVE_CODING
+  TAKE_HOME
+  SYSTEM_DESIGN
+  BEHAVIORAL
+  PANEL
+  CULTURE_FIT
+  FINAL
+  OTHER
+}
+
+enum InterviewStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  RESCHEDULED
+  NO_SHOW
+}
+
+enum InterviewOutcome {
+  PENDING
+  PASSED
+  FAILED
+  UNKNOWN
+}
+
+enum InterviewFormat {
+  PHONE
+  VIDEO
+  IN_PERSON
+  ASYNC
+  OTHER
+}
+
+enum EmailProvider {
+  GMAIL
+}
+
+enum IntegrationStatus {
+  ACTIVE
+  DISCONNECTED
+  EXPIRED
+  ERROR
+}
+
+enum EmailClassificationType {
+  APPLICATION_CONFIRMATION
+  RECRUITER_OUTREACH
+  SCREENING_REQUEST
+  INTERVIEW_REQUEST
+  INTERVIEW_CONFIRMATION
+  ASSESSMENT_REQUEST
+  OFFER
+  REJECTION
+  FOLLOW_UP
+  WITHDRAWAL
+  GENERAL_UPDATE
+  UNRELATED
+  UNKNOWN
+}
+
+enum EmailProcessingStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  NEEDS_REVIEW
+  IGNORED
+  FAILED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  DISMISSED
+}
+
+enum GoalType {
+  APPLICATIONS
+  RESPONSES
+  INTERVIEWS
+  OFFERS
+  TARGET_SALARY
+  CUSTOM
+}
+
+enum GoalPeriod {
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+  CUSTOM
+}
+
+enum GoalStatus {
+  ACTIVE
+  COMPLETED
+  PAUSED
+  ARCHIVED
+}
+
+enum ThemePreference {
+  LIGHT
+  DARK
+  SYSTEM
+}
+
+enum NotificationType {
+  APPLICATION_UPDATE
+  INTERVIEW_REMINDER
+  EMAIL_REVIEW
+  GOAL_ACHIEVED
+  WEEKLY_SUMMARY
+  INTEGRATION_ERROR
+  SYSTEM
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  TRIALING
+  PAST_DUE
+  CANCELLED
+  INCOMPLETE
+}
+
+enum ReportType {
+  WEEKLY_SUMMARY
+  MONTHLY_SUMMARY
+  APPLICATION_EXPORT
+  PERFORMANCE
+  CUSTOM
+}
+
+// ==================================================
+// AUTHENTICATION
+// ==================================================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accounts             Account[]
+  sessions             Session[]
+  preferences          UserPreferences?
+  applications         Application[]
+  companies            Company[]
+  contacts             Contact[]
+  interviews           Interview[]
+  interviewFeedback    InterviewFeedback[]
+  applicationNotes     ApplicationNote[]
+  statusHistory        ApplicationStatusHistory[]
+  emailIntegrations    EmailIntegration[]
+  emailMessages        EmailMessage[]
+  emailClassifications EmailClassification[]
+  emailReviewItems     EmailReviewItem[]
+  goals                Goal[]
+  analyticsSnapshots   AnalyticsSnapshot[]
+  notifications        Notification[]
+  reports              Report[]
+  subscription         Subscription?
+  auditLogs            AuditLog[]
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ==================================================
+// USER PREFERENCES
+// ==================================================
+
+model UserPreferences {
+  id     String @id @default(cuid())
+  userId String @unique
+
+  theme    ThemePreference @default(DARK)
+  timezone String          @default("America/New_York")
+  currency String          @default("USD")
+  locale   String          @default("en-US")
+
+  targetSalaryMin Int?
+  targetSalaryMax Int?
+
+  preferredWorkLocation   WorkLocation?
+  preferredEmploymentType EmploymentType?
+
+  targetRoles String[] @default([])
+
+  dailyApplicationTarget  Int @default(10)
+  weeklyApplicationTarget Int @default(50)
+
+  emailNotifications   Boolean @default(true)
+  interviewReminders   Boolean @default(true)
+  weeklySummaryEnabled Boolean @default(true)
+  applicationAlerts    Boolean @default(true)
+
+  onboardingCompleted Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+}
+
+// ==================================================
+// COMPANIES
+// ==================================================
+
+model Company {
+  id     String @id @default(cuid())
+  userId String
+
+  name           String
+  normalizedName String
+  website        String?
+  domain         String?
+  logoUrl        String?
+  industry       String?
+  location       String?
+  employeeCount  String?
+  description    String? @db.Text
+  notes          String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  applications Application[]
+  contacts     Contact[]
+
+  @@unique([userId, id])
+  @@unique([userId, normalizedName])
+  @@index([userId, domain])
+  @@map("companies")
+}
+
+// ==================================================
+// CONTACTS
+// ==================================================
+
+model Contact {
+  id        String  @id @default(cuid())
+  userId    String
+  companyId String?
+
+  firstName   String?
+  lastName    String?
+  name        String
+  email       String?
+  phone       String?
+  title       String?
+  linkedinUrl String?
+  notes       String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  company Company? @relation(fields: [userId, companyId], references: [userId, id], onDelete: Restrict)
+
+  @@unique([userId, id])
+  @@index([userId, companyId])
+  @@index([userId, email])
+  @@map("contacts")
+}
+
+// ==================================================
+// JOB APPLICATIONS
+// ==================================================
+
+model Application {
+  id        String @id @default(cuid())
+  userId    String
+  companyId String
+
+  title           String
+  normalizedTitle String?
+  jobUrl          String?
+  requisitionId   String?
+  description     String? @db.Text
+
+  status   ApplicationStatus   @default(SAVED)
+  source   ApplicationSource   @default(OTHER)
+  priority ApplicationPriority @default(MEDIUM)
+
+  employmentType  EmploymentType  @default(FULL_TIME)
+  workLocation    WorkLocation    @default(UNKNOWN)
+  experienceLevel ExperienceLevel @default(UNKNOWN)
+
+  location String?
+
+  // Annual compensation in the specified currency.
+  salaryMin     Int?
+  salaryMax     Int?
+  targetSalary  Int?
+  offeredSalary Int?
+  offeredBonus  Int?
+  offeredEquity Int?
+  currency      String @default("USD")
+
+  resumeVersion    String?
+  coverLetterUsed  Boolean @default(false)
+  referralName     String?
+  rejectionReason  String?
+  withdrawalReason String?
+
+  appliedAt        DateTime?
+  firstResponseAt  DateTime?
+  firstInterviewAt DateTime?
+  offerReceivedAt  DateTime?
+  rejectedAt       DateTime?
+  acceptedAt       DateTime?
+  withdrawnAt      DateTime?
+  lastActivityAt   DateTime  @default(now())
+  followUpAt       DateTime?
+
+  isFavorite Boolean   @default(false)
+  archivedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  company Company @relation(fields: [userId, companyId], references: [userId, id], onDelete: Restrict)
+
+  statusHistory        ApplicationStatusHistory[]
+  notes                ApplicationNote[]
+  interviews           Interview[]
+  emailMessages        EmailMessage[]
+  emailClassifications EmailClassification[]
+  emailReviewItems     EmailReviewItem[]
+
+  @@unique([userId, id])
+  @@index([userId, status])
+  @@index([userId, appliedAt])
+  @@index([userId, companyId])
+  @@index([userId, source])
+  @@index([userId, workLocation])
+  @@index([userId, lastActivityAt])
+  @@index([userId, archivedAt])
+  @@index([userId, followUpAt])
+  @@map("applications")
+}
+
+// ==================================================
+// APPLICATION STATUS HISTORY
+// ==================================================
+
+model ApplicationStatusHistory {
+  id            String @id @default(cuid())
+  userId        String
+  applicationId String
+
+  previousStatus ApplicationStatus?
+  newStatus      ApplicationStatus
+
+  source StatusChangeSource @default(MANUAL)
+  reason String?            @db.Text
+
+  changedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  application Application @relation(fields: [userId, applicationId], references: [userId, id], onDelete: Cascade)
+
+  @@index([userId, changedAt])
+  @@index([applicationId, changedAt])
+  @@map("application_status_history")
+}
+
+// ==================================================
+// APPLICATION NOTES
+// ==================================================
+
+model ApplicationNote {
+  id            String @id @default(cuid())
+  userId        String
+  applicationId String
+
+  content  String  @db.Text
+  isPinned Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  application Application @relation(fields: [userId, applicationId], references: [userId, id], onDelete: Cascade)
+
+  @@index([applicationId, createdAt])
+  @@index([userId])
+  @@map("application_notes")
+}
+
+// ==================================================
+// INTERVIEWS
+// ==================================================
+
+model Interview {
+  id            String @id @default(cuid())
+  userId        String
+  applicationId String
+
+  title String
+
+  stage   InterviewStage
+  status  InterviewStatus  @default(SCHEDULED)
+  outcome InterviewOutcome @default(PENDING)
+  format  InterviewFormat  @default(VIDEO)
+
+  round Int?
+
+  scheduledAt DateTime
+  duration    Int?
+  timezone    String   @default("America/New_York")
+
+  meetingUrl String?
+  location   String?
+
+  interviewerNames String[] @default([])
+
+  preparationNotes String? @db.Text
+  notes            String? @db.Text
+
+  completedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  application Application @relation(fields: [userId, applicationId], references: [userId, id], onDelete: Cascade)
+
+  feedback InterviewFeedback[]
+
+  @@unique([userId, id])
+  @@index([userId, scheduledAt])
+  @@index([userId, status])
+  @@index([applicationId])
+  @@map("interviews")
+}
+
+// ==================================================
+// INTERVIEW FEEDBACK
+// ==================================================
+
+model InterviewFeedback {
+  id          String @id @default(cuid())
+  userId      String
+  interviewId String
+
+  overallRating       Int?
+  technicalRating     Int?
+  communicationRating Int?
+  confidenceRating    Int?
+
+  questionsAsked      String[] @default([])
+  topicsCovered       String[] @default([])
+  strengths           String?  @db.Text
+  areasToImprove      String?  @db.Text
+  interviewerFeedback String?  @db.Text
+  personalReflection  String?  @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  interview Interview @relation(fields: [userId, interviewId], references: [userId, id], onDelete: Cascade)
+
+  @@index([interviewId])
+  @@index([userId])
+  @@map("interview_feedback")
+}
+
+// ==================================================
+// EMAIL INTEGRATIONS
+// ==================================================
+
+model EmailIntegration {
+  id     String @id @default(cuid())
+  userId String
+
+  provider EmailProvider     @default(GMAIL)
+  status   IntegrationStatus @default(ACTIVE)
+
+  email             String
+  providerAccountId String
+
+  encryptedAccessToken  String? @db.Text
+  encryptedRefreshToken String? @db.Text
+
+  tokenExpiresAt DateTime?
+  scopes         String[]  @default([])
+
+  historyId      String?
+  syncPageToken  String?
+  watchExpiresAt DateTime?
+
+  lastSyncedAt DateTime?
+  lastError    String?   @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  messages EmailMessage[]
+
+  @@unique([userId, id])
+  @@unique([userId, provider, providerAccountId])
+  @@index([userId, status])
+  @@map("email_integrations")
+}
+
+// ==================================================
+// EMAIL MESSAGES
+// ==================================================
+
+model EmailMessage {
+  id            String  @id @default(cuid())
+  userId        String
+  integrationId String
+  applicationId String?
+
+  providerMessageId String
+  providerThreadId  String?
+
+  subject     String?
+  senderName  String?
+  senderEmail String?
+  snippet     String? @db.Text
+
+  receivedAt DateTime
+
+  processingStatus EmailProcessingStatus @default(PENDING)
+
+  processedAt DateTime?
+  lastError   String?   @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  integration EmailIntegration @relation(fields: [userId, integrationId], references: [userId, id], onDelete: Cascade)
+
+  application Application? @relation(fields: [userId, applicationId], references: [userId, id], onDelete: Restrict)
+
+  classifications EmailClassification[]
+  reviewItems     EmailReviewItem[]
+
+  @@unique([userId, id])
+  @@unique([integrationId, providerMessageId])
+  @@index([userId, receivedAt])
+  @@index([userId, processingStatus])
+  @@index([applicationId])
+  @@map("email_messages")
+}
+
+// ==================================================
+// EMAIL CLASSIFICATION
+// ==================================================
+
+model EmailClassification {
+  id             String  @id @default(cuid())
+  userId         String
+  emailMessageId String
+  applicationId  String?
+
+  type EmailClassificationType
+
+  confidence Float
+
+  extractedCompany     String?
+  extractedTitle       String?
+  extractedSalaryMin   Int?
+  extractedSalaryMax   Int?
+  extractedInterviewAt DateTime?
+
+  suggestedStatus ApplicationStatus?
+
+  classifierVersion String
+  reasoning         String? @db.Text
+  extractedData     Json?
+
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  emailMessage EmailMessage @relation(fields: [userId, emailMessageId], references: [userId, id], onDelete: Cascade)
+
+  application Application? @relation(fields: [userId, applicationId], references: [userId, id], onDelete: Restrict)
+
+  @@unique([userId, id])
+  @@index([emailMessageId])
+  @@index([userId, type])
+  @@map("email_classifications")
+}
+
+// ==================================================
+// EMAIL REVIEW QUEUE
+// ==================================================
+
+model EmailReviewItem {
+  id             String  @id @default(cuid())
+  userId         String
+  emailMessageId String
+  applicationId  String?
+
+  status ReviewStatus @default(PENDING)
+
+  suggestedStatus  ApplicationStatus?
+  suggestedCompany String?
+  suggestedTitle   String?
+
+  confidence Float?
+  reason     String? @db.Text
+
+  reviewedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  emailMessage EmailMessage @relation(fields: [userId, emailMessageId], references: [userId, id], onDelete: Cascade)
+
+  application Application? @relation(fields: [userId, applicationId], references: [userId, id], onDelete: Restrict)
+
+  @@index([userId, status])
+  @@index([emailMessageId])
+  @@map("email_review_items")
+}
+
+// ==================================================
+// GOALS
+// ==================================================
+
+model Goal {
+  id     String @id @default(cuid())
+  userId String
+
+  title       String
+  description String? @db.Text
+
+  type   GoalType
+  period GoalPeriod
+  status GoalStatus @default(ACTIVE)
+
+  targetValue Int
+
+  startDate DateTime
+  endDate   DateTime
+
+  completedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([userId, startDate, endDate])
+  @@map("goals")
+}
+
+// ==================================================
+// ANALYTICS SNAPSHOTS
+// ==================================================
+
+model AnalyticsSnapshot {
+  id     String @id @default(cuid())
+  userId String
+
+  date DateTime @db.Date
+
+  totalApplications Int @default(0)
+  applicationsSent  Int @default(0)
+  responsesReceived Int @default(0)
+  interviews        Int @default(0)
+  offers            Int @default(0)
+  rejections        Int @default(0)
+
+  metricsVersion Int   @default(1)
+  metrics        Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@map("analytics_snapshots")
+}
+
+// ==================================================
+// NOTIFICATIONS
+// ==================================================
+
+model Notification {
+  id     String @id @default(cuid())
+  userId String
+
+  type    NotificationType
+  title   String
+  message String           @db.Text
+
+  actionUrl String?
+  metadata  Json?
+
+  readAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+// ==================================================
+// REPORTS
+// ==================================================
+
+model Report {
+  id     String @id @default(cuid())
+  userId String
+
+  type  ReportType
+  title String
+
+  periodStart DateTime?
+  periodEnd   DateTime?
+
+  data Json
+
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("reports")
+}
+
+// ==================================================
+// SUBSCRIPTIONS
+// ==================================================
+
+model Subscription {
+  id     String @id @default(cuid())
+  userId String @unique
+
+  plan   SubscriptionPlan   @default(FREE)
+  status SubscriptionStatus @default(ACTIVE)
+
+  stripeCustomerId     String? @unique
+  stripeSubscriptionId String? @unique
+  stripePriceId        String?
+
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+
+  cancelAtPeriodEnd Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+// ==================================================
+// AUDIT LOGS
+// ==================================================
+
+model AuditLog {
+  id     String @id @default(cuid())
+  userId String
+
+  action     String
+  entityType String?
+  entityId   String?
+
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
