@@ -77,8 +77,12 @@ async function IntegrationsContent({
       )}
 
       <GmailIntegrationCard
-        integrations={integrations}
-      />
+      integrations={integrations.map((integration) => ({
+        ...integration,
+        lastSyncedAt:
+          integration.lastSyncedAt?.toISOString() ?? null,
+      }))}
+    />
     </PageContainer>
   );
 }
