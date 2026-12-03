@@ -20,6 +20,7 @@ import {
   Plus,
   AlertTriangle,
   ExternalLink,
+  Pencil,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -35,8 +36,9 @@ import {
   dismissEmailReviewAction,
 } from "@/features/inbox/inbox.actions";
 
-import type {
-  ApplicationStatus,
+import {
+  EmailClassificationType,
+  type ApplicationStatus,
 } from "@/generated/prisma/enums";
 
 import type {
@@ -46,7 +48,7 @@ import type {
 } from "@/features/inbox/inbox.types";
 
 const SELECT_CLASS =
-  "h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20";
+  "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20";
 
 function formatLabel(value: string) {
   return value
@@ -115,7 +117,7 @@ function ConfidenceIndicator({
 
   return (
     <span
-      className={`text-sm font-semibold tabular-nums ${color}`}
+      className={`text-xs font-semibold tabular-nums ${color}`}
     >
       {percentage}% confidence
     </span>
@@ -133,10 +135,6 @@ function EmailReviewCard({
   applications,
   onResolved,
 }: ReviewCardProps) {
-  const canCreate =
-    item.classification ===
-    "APPLICATION_CONFIRMATION";
-
   const exactMatches = applications.filter(
     (application) =>
       normalize(application.company) ===
@@ -157,23 +155,35 @@ function EmailReviewCard({
   const [mode, setMode] = useState<
     "CREATE" | "LINK"
   >(
-    canCreate && !suggestedApplication
-      ? "CREATE"
-      : "LINK",
+    suggestedApplication ? "LINK" : "CREATE",
   );
 
   const [company, setCompany] = useState(
-    item.suggestedCompany ?? "",
+    item.suggestedCompany ??
+      suggestedApplication?.company ??
+      "",
   );
 
   const [title, setTitle] = useState(
-    item.suggestedTitle ?? "",
+    item.suggestedTitle ??
+      suggestedApplication?.title ??
+      "",
   );
+
+  const [classification, setClassification] =
+    useState<EmailClassificationType>(
+      item.classification ?? "UNKNOWN",
+    );
 
   const [applicationId, setApplicationId] =
     useState(suggestedApplication?.id ?? "");
 
-  const [status, setStatus] = useState<
+  const [createStatus, setCreateStatus] =
+    useState<ApplicationStatus>(
+      item.suggestedStatus ?? "APPLIED",
+    );
+
+  const [linkStatus, setLinkStatus] = useState<
     ApplicationStatus | ""
   >("");
 
@@ -191,39 +201,65 @@ function EmailReviewCard({
       application.id === applicationId,
   );
 
+  const matchingApplications = applications.filter(
+    (application) =>
+      normalize(application.company) ===
+        normalize(company) &&
+      normalize(application.title) ===
+        normalize(title),
+  );
+
   const valid =
-    mode === "CREATE"
-      ? Boolean(
-          canCreate &&
-          company.trim() &&
-          title.trim(),
-        )
-      : Boolean(selectedApplication);
+    Boolean(company.trim() && title.trim()) &&
+    (mode === "CREATE" ||
+      Boolean(selectedApplication));
+
+  function selectApplication(id: string) {
+    setApplicationId(id);
+    setLinkStatus("");
+    setError("");
+
+    const application = applications.find(
+      (entry) => entry.id === id,
+    );
+
+    if (application) {
+      setCompany(application.company);
+      setTitle(application.title);
+    }
+  }
 
   async function handleApprove(
     event: FormEvent<HTMLFormElement>,
   ) {
     event.preventDefault();
 
-    if (pending || !valid) return;
+    if (pending || !valid || confirmDismiss) return;
 
     setPending("APPROVE");
     setError("");
 
     try {
+      const shared = {
+        company: company.trim(),
+        title: title.trim(),
+        classification,
+      };
+
       const result =
         await approveEmailReviewAction(
           item.id,
           mode === "CREATE"
             ? {
+                ...shared,
                 mode: "CREATE",
-                company: company.trim(),
-                title: title.trim(),
+                status: createStatus,
               }
             : {
+                ...shared,
                 mode: "LINK",
                 applicationId,
-                status: status || undefined,
+                status: linkStatus || undefined,
               },
         );
 
@@ -234,10 +270,7 @@ function EmailReviewCard({
 
       onResolved();
     } catch (error) {
-      console.error(
-        "Review approval failed",
-        error,
-      );
+      console.error("Review approval failed", error);
 
       setError(
         "Unable to approve this email. Please try again.",
@@ -264,10 +297,7 @@ function EmailReviewCard({
 
       onResolved();
     } catch (error) {
-      console.error(
-        "Review dismissal failed",
-        error,
-      );
+      console.error("Review dismissal failed", error);
 
       setError(
         "Unable to dismiss this email. Please try again.",
@@ -279,7 +309,6 @@ function EmailReviewCard({
 
   return (
     <article className="surface-card overflow-hidden">
-      {/* Email header */}
       <div className="space-y-4 border-b border-border p-5">
         <div className="flex items-start gap-3">
           <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-brand/10">
@@ -336,49 +365,109 @@ function EmailReviewCard({
         )}
       </div>
 
-      {/* Review form */}
       <form
         onSubmit={handleApprove}
         className="space-y-5 p-5"
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="rounded-lg border border-border bg-background p-3">
-            <p className="text-xs text-muted-foreground">
-              Extracted company
-            </p>
+        <div className="flex items-center gap-2">
+          <Pencil className="size-4 text-brand-accent" />
 
-            <p className="mt-1 break-words text-sm font-medium">
-              {item.suggestedCompany ||
-                "Not detected"}
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold">
+            Review extracted information
+          </h3>
+        </div>
 
-          <div className="rounded-lg border border-border bg-background p-3">
-            <p className="text-xs text-muted-foreground">
-              Extracted job title
-            </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Correct any information below before approving
+          this email.
+        </p>
 
-            <p className="mt-1 break-words text-sm font-medium">
-              {item.suggestedTitle ||
-                "Not detected"}
-            </p>
-          </div>
+        <div className="space-y-2">
+          <Label htmlFor={`${item.id}-company`}>
+            Company
+          </Label>
+
+          <Input
+            id={`${item.id}-company`}
+            value={company}
+            onChange={(event) => {
+              setCompany(event.target.value);
+              setError("");
+            }}
+            placeholder="Enter company name"
+            maxLength={200}
+            disabled={Boolean(pending)}
+            required
+          />
         </div>
 
         <div className="space-y-2">
+          <Label htmlFor={`${item.id}-title`}>
+            Job title
+          </Label>
+
+          <Input
+            id={`${item.id}-title`}
+            value={title}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              setError("");
+            }}
+            placeholder="Enter job title"
+            maxLength={200}
+            disabled={Boolean(pending)}
+            required
+          />
+        </div>
+
+        <div className="space-y-2">
+          <Label
+            htmlFor={`${item.id}-classification`}
+          >
+            Email classification
+          </Label>
+
+          <select
+            id={`${item.id}-classification`}
+            value={classification}
+            onChange={(event) =>
+              setClassification(
+                event.target
+                  .value as EmailClassificationType,
+              )
+            }
+            disabled={Boolean(pending)}
+            className={SELECT_CLASS}
+          >
+            {Object.values(
+              EmailClassificationType,
+            ).map((value) => (
+              <option key={value} value={value}>
+                {formatLabel(value)}
+              </option>
+            ))}
+          </select>
+
+          {classification !== item.classification && (
+            <p className="text-xs text-brand-accent">
+              Manual classification override
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-2 border-t border-border pt-4">
           <Label>Resolve email</Label>
 
           <div className="grid gap-2 sm:grid-cols-2">
             <button
               type="button"
-              disabled={
-                Boolean(pending) || !canCreate
-              }
+              disabled={Boolean(pending)}
+              aria-pressed={mode === "CREATE"}
               onClick={() => {
                 setMode("CREATE");
                 setError("");
               }}
-              className={`flex items-center gap-2 rounded-lg border p-3 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex items-center gap-2 rounded-lg border p-3 text-left text-xs font-medium transition-colors ${
                 mode === "CREATE"
                   ? "border-brand bg-brand/10 text-brand-accent"
                   : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -391,6 +480,7 @@ function EmailReviewCard({
             <button
               type="button"
               disabled={Boolean(pending)}
+              aria-pressed={mode === "LINK"}
               onClick={() => {
                 setMode("LINK");
                 setError("");
@@ -405,63 +495,79 @@ function EmailReviewCard({
               Link existing application
             </button>
           </div>
-
-          {!canCreate && (
-            <p className="text-xs text-muted-foreground">
-              This email is not classified as an
-              application confirmation. Link it to
-              an existing application or dismiss it.
-            </p>
-          )}
         </div>
 
         {mode === "CREATE" ? (
           <div className="space-y-4">
+            {matchingApplications.length > 0 && (
+              <div className="space-y-3 rounded-lg border border-warning/20 bg-warning/5 p-3">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {matchingApplications.length} matching
+                    application(s) already exist.
+                    Link this email instead to avoid
+                    creating a duplicate.
+                  </p>
+                </div>
+
+                {matchingApplications.length === 1 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={Boolean(pending)}
+                    onClick={() => {
+                      selectApplication(
+                        matchingApplications[0].id,
+                      );
+                      setMode("LINK");
+                    }}
+                  >
+                    Link matching application
+                  </Button>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2">
-              <Label htmlFor={`${item.id}-company`}>
-                Company
-              </Label>
-
-              <Input
-                id={`${item.id}-company`}
-                value={company}
-                onChange={(event) =>
-                  setCompany(event.target.value)
-                }
-                placeholder="Enter company name"
-                maxLength={200}
-                required
-                disabled={Boolean(pending)}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor={`${item.id}-title`}>
-                Job title
-              </Label>
-
-              <Input
-                id={`${item.id}-title`}
-                value={title}
-                onChange={(event) =>
-                  setTitle(event.target.value)
-                }
-                placeholder="Enter job title"
-                maxLength={200}
-                required
-                disabled={Boolean(pending)}
-              />
-            </div>
-
-            <div className="rounded-lg border border-border bg-background p-3">
-              <p className="text-xs text-muted-foreground">
+              <Label
+                htmlFor={`${item.id}-create-status`}
+              >
                 Initial application status
-              </p>
+              </Label>
 
-              <p className="mt-1 text-sm font-medium text-brand-accent">
-                Applied
-              </p>
+              <select
+                id={`${item.id}-create-status`}
+                value={createStatus}
+                onChange={(event) =>
+                  setCreateStatus(
+                    event.target
+                      .value as ApplicationStatus,
+                  )
+                }
+                disabled={Boolean(pending)}
+                className={SELECT_CLASS}
+              >
+                {Object.entries(
+                  APPLICATION_STATUS_LABELS,
+                ).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </div>
+
+            {classification !==
+              "APPLICATION_CONFIRMATION" && (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Creating an application from this email
+                requires your manual confirmation. Its
+                original application date will remain
+                unknown until you provide it.
+              </p>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -475,13 +581,9 @@ function EmailReviewCard({
               <select
                 id={`${item.id}-application`}
                 value={applicationId}
-                onChange={(event) => {
-                  setApplicationId(
-                    event.target.value,
-                  );
-                  setStatus("");
-                  setError("");
-                }}
+                onChange={(event) =>
+                  selectApplication(event.target.value)
+                }
                 disabled={Boolean(pending)}
                 required
                 className={SELECT_CLASS}
@@ -490,65 +592,85 @@ function EmailReviewCard({
                   Select an application
                 </option>
 
-                {applications.map(
-                  (application) => (
-                    <option
-                      key={application.id}
-                      value={application.id}
-                    >
-                      {application.company}
-                      {" — "}
-                      {application.title}
-                      {" — "}
-                      {formatShortDate(
-                        application.appliedAt,
-                      )}
-                    </option>
-                  ),
-                )}
+                {applications.map((application) => (
+                  <option
+                    key={application.id}
+                    value={application.id}
+                  >
+                    {application.company}
+                    {" — "}
+                    {application.title}
+                    {" — "}
+                    {formatShortDate(
+                      application.appliedAt,
+                    )}
+                  </option>
+                ))}
               </select>
             </div>
 
             {selectedApplication && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background p-3">
+              <div className="space-y-3 rounded-lg border border-border bg-background p-3">
                 <div>
                   <p className="text-xs text-muted-foreground">
-                    Current status
+                    Selected application
                   </p>
 
                   <p className="mt-1 text-sm font-medium">
-                    {
-                      APPLICATION_STATUS_LABELS[
-                        selectedApplication.status
-                      ]
-                    }
+                    {selectedApplication.company}
+                  </p>
+
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {selectedApplication.title}
                   </p>
                 </div>
 
-                <Link
-                  href={`/applications/${selectedApplication.id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-brand-accent hover:underline"
-                >
-                  View application
-                  <ExternalLink className="size-3" />
-                </Link>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs text-muted-foreground">
+                      Current status
+                    </p>
+
+                    <p className="mt-1 text-sm font-medium">
+                      {
+                        APPLICATION_STATUS_LABELS[
+                          selectedApplication.status
+                        ]
+                      }
+                    </p>
+                  </div>
+
+                  <Link
+                    href={`/applications/${selectedApplication.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-brand-accent hover:underline"
+                  >
+                    View application
+                    <ExternalLink className="size-3" />
+                  </Link>
+                </div>
+
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Corrected email information will be
+                  saved without renaming this existing
+                  application.
+                </p>
               </div>
             )}
 
             <div className="space-y-2">
               <Label
-                htmlFor={`${item.id}-status`}
+                htmlFor={`${item.id}-link-status`}
               >
                 Application status update
               </Label>
 
               <select
-                id={`${item.id}-status`}
-                value={status}
+                id={`${item.id}-link-status`}
+                value={linkStatus}
                 onChange={(event) =>
-                  setStatus(
+                  setLinkStatus(
                     event.target.value as
                       | ApplicationStatus
                       | "",
@@ -567,29 +689,26 @@ function EmailReviewCard({
                 {Object.entries(
                   APPLICATION_STATUS_LABELS,
                 ).map(([value, label]) => (
-                  <option
-                    key={value}
-                    value={value}
-                  >
+                  <option key={value} value={value}>
                     {label}
                   </option>
                 ))}
               </select>
-
-              {item.suggestedStatus && (
-                <p className="text-xs text-muted-foreground">
-                  Suggested by classifier:{" "}
-                  <span className="font-medium text-brand-accent">
-                    {
-                      APPLICATION_STATUS_LABELS[
-                        item.suggestedStatus
-                      ]
-                    }
-                  </span>
-                </p>
-              )}
             </div>
           </div>
+        )}
+
+        {item.suggestedStatus && (
+          <p className="text-xs text-muted-foreground">
+            Original suggested status:{" "}
+            <span className="font-medium text-brand-accent">
+              {
+                APPLICATION_STATUS_LABELS[
+                  item.suggestedStatus
+                ]
+              }
+            </span>
+          </p>
         )}
 
         {error && (
@@ -608,9 +727,8 @@ function EmailReviewCard({
             </p>
 
             <p className="text-xs text-muted-foreground">
-              This removes it from the review
-              queue without creating or changing
-              an application.
+              This removes the email from the review
+              queue without changing an application.
             </p>
 
             <div className="flex flex-wrap justify-end gap-2">
@@ -656,7 +774,10 @@ function EmailReviewCard({
             <Button
               type="submit"
               disabled={
-                Boolean(pending) || !valid
+                Boolean(pending) ||
+                !valid ||
+                (mode === "CREATE" &&
+                  matchingApplications.length > 0)
               }
               className="gap-2"
             >
@@ -738,7 +859,6 @@ export function EmailReviewQueue({
 
   return (
     <div className="space-y-6">
-      {/* Metrics */}
       <div className="grid gap-4 sm:grid-cols-3">
         {metrics.map((metric) => (
           <div
@@ -766,7 +886,6 @@ export function EmailReviewQueue({
         ))}
       </div>
 
-      {/* Queue */}
       {remainingItems.length === 0 ? (
         <div className="surface-card flex min-h-[320px] flex-col items-center justify-center gap-4 p-8 text-center">
           <div className="flex size-16 items-center justify-center rounded-2xl bg-success/10">
@@ -774,13 +893,13 @@ export function EmailReviewQueue({
           </div>
 
           <h2 className="text-lg font-semibold">
-            You&apos;re all caught up
+            All caught up!
           </h2>
 
           <p className="max-w-sm text-sm text-muted-foreground">
-            No emails require review. New
-            uncertain application emails will
-            appear here after Gmail synchronization.
+            No emails require review. New uncertain
+            application emails will appear here after
+            Gmail synchronization.
           </p>
 
           <Link

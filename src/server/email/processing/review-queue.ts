@@ -1,23 +1,29 @@
 import "server-only";
 
 import { z } from "zod";
-
 import { prisma } from "@/server/db/client";
 
 import {
   ApplicationStatus,
+  EmailClassificationType,
 } from "@/generated/prisma/enums";
+
+const reviewFields = {
+  company: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(200),
+  classification: z.enum(EmailClassificationType),
+};
 
 const approveReviewSchema = z.discriminatedUnion(
   "mode",
   [
     z.object({
+      ...reviewFields,
       mode: z.literal("CREATE"),
-      company: z.string().trim().min(1).max(200),
-      title: z.string().trim().min(1).max(200),
+      status: z.enum(ApplicationStatus),
     }),
-
     z.object({
+      ...reviewFields,
       mode: z.literal("LINK"),
       applicationId: z.string().min(1),
       status: z.enum(ApplicationStatus).optional(),
@@ -33,10 +39,47 @@ export class EmailReviewError extends Error {
 }
 
 function normalize(value: string) {
-  return value
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function getMilestones(
+  status: ApplicationStatus,
+  date: Date,
+) {
+  const responseStatuses: ApplicationStatus[] = [
+    "ACKNOWLEDGED",
+    "SCREENING",
+    "INTERVIEWING",
+    "ASSESSMENT",
+    "FINAL_ROUND",
+    "OFFER",
+    "ACCEPTED",
+    "REJECTED",
+  ];
+
+  return {
+    firstResponseAt: responseStatuses.includes(status)
+      ? date
+      : null,
+
+    firstInterviewAt: [
+      "INTERVIEWING",
+      "FINAL_ROUND",
+    ].includes(status)
+      ? date
+      : null,
+
+    offerReceivedAt: [
+      "OFFER",
+      "ACCEPTED",
+    ].includes(status)
+      ? date
+      : null,
+
+    rejectedAt: status === "REJECTED" ? date : null,
+    acceptedAt: status === "ACCEPTED" ? date : null,
+    withdrawnAt: status === "WITHDRAWN" ? date : null,
+  };
 }
 
 export async function approveEmailReview(
@@ -48,7 +91,6 @@ export async function approveEmailReview(
 
   return prisma.$transaction(
     async (tx) => {
-      // Use the same user-level lock as the Gmail importer.
       await tx.$queryRaw`
         SELECT pg_advisory_xact_lock(
           hashtext(${userId})
@@ -83,7 +125,8 @@ export async function approveEmailReview(
       }
 
       const email = review.emailMessage;
-      const classification = email.classifications[0];
+      const originalClassification =
+        email.classifications[0];
 
       if (email.processingStatus !== "NEEDS_REVIEW") {
         throw new EmailReviewError(
@@ -92,21 +135,11 @@ export async function approveEmailReview(
       }
 
       const now = new Date();
+      const eventDate = email.receivedAt;
 
       let applicationId: string;
-      let resolvedCompany: string;
-      let resolvedTitle: string;
 
       if (data.mode === "CREATE") {
-        if (
-          classification?.type !==
-          "APPLICATION_CONFIRMATION"
-        ) {
-          throw new EmailReviewError(
-            "Only application confirmations can create new applications. Link this email to an existing application instead.",
-          );
-        }
-
         if (email.applicationId) {
           throw new EmailReviewError(
             "This email is already associated with an application.",
@@ -123,30 +156,29 @@ export async function approveEmailReview(
               company: {
                 normalizedName,
               },
-              OR: [
-                {
-                  normalizedTitle,
-                },
-                {
-                  title: {
-                    equals: data.title,
-                    mode: "insensitive",
-                  },
-                },
-              ],
             },
             select: {
               id: true,
+              title: true,
+              normalizedTitle: true,
               archivedAt: true,
             },
           });
 
-        if (existing.length > 0) {
+        const duplicates = existing.filter(
+          (application) =>
+            normalize(application.title) ===
+              normalizedTitle ||
+            application.normalizedTitle ===
+              normalizedTitle,
+        );
+
+        if (duplicates.length > 0) {
           throw new EmailReviewError(
-            existing.some(
+            duplicates.some(
               (application) => application.archivedAt,
             )
-              ? "A matching archived application exists. Review that record before importing another."
+              ? "A matching archived application exists."
               : "A matching application already exists. Select Link existing application instead.",
           );
         }
@@ -171,16 +203,26 @@ export async function approveEmailReview(
             data: {
               userId,
               companyId: company.id,
-
               title: data.title,
               normalizedTitle,
 
-              status: "APPLIED",
+              status: data.status,
               source: "OTHER",
               workLocation: "UNKNOWN",
 
-              appliedAt: email.receivedAt,
-              lastActivityAt: email.receivedAt,
+              appliedAt:
+                data.classification ===
+                  "APPLICATION_CONFIRMATION" &&
+                data.status !== "SAVED"
+                  ? eventDate
+                  : null,
+
+              lastActivityAt: eventDate,
+
+              ...getMilestones(
+                data.status,
+                eventDate,
+              ),
             },
           });
 
@@ -188,16 +230,14 @@ export async function approveEmailReview(
           data: {
             userId,
             applicationId: application.id,
-            newStatus: "APPLIED",
+            newStatus: data.status,
             source: "EMAIL",
-            reason: "Imported from approved Gmail review",
-            changedAt: email.receivedAt,
+            reason: "Created through manual Gmail review",
+            changedAt: eventDate,
           },
         });
 
         applicationId = application.id;
-        resolvedCompany = company.name;
-        resolvedTitle = application.title;
       } else {
         const application =
           await tx.application.findFirst({
@@ -207,7 +247,6 @@ export async function approveEmailReview(
               archivedAt: null,
             },
             include: {
-              company: true,
               statusHistory: {
                 orderBy: {
                   changedAt: "desc",
@@ -228,47 +267,35 @@ export async function approveEmailReview(
           email.applicationId !== application.id
         ) {
           throw new EmailReviewError(
-            "This email is already linked to a different application.",
+            "This email is already linked to another application.",
           );
         }
 
         applicationId = application.id;
-        resolvedCompany = application.company.name;
-        resolvedTitle = application.title;
+
+        const nextStatus =
+          data.status ?? application.status;
+
+        const shouldChangeStatus =
+          nextStatus !== application.status;
 
         const lastStatusChange =
           application.statusHistory[0]?.changedAt;
 
-        const shouldChangeStatus =
-          data.status !== undefined &&
-          data.status !== application.status;
-
         if (
           shouldChangeStatus &&
           lastStatusChange &&
-          email.receivedAt.getTime() <
-            lastStatusChange.getTime()
+          eventDate < lastStatusChange
         ) {
           throw new EmailReviewError(
             "This email predates the latest status change. Link it without changing the application status.",
           );
         }
 
-        const eventDate = email.receivedAt;
-
-        const responseStatuses: ApplicationStatus[] = [
-          "ACKNOWLEDGED",
-          "SCREENING",
-          "INTERVIEWING",
-          "ASSESSMENT",
-          "FINAL_ROUND",
-          "OFFER",
-          "ACCEPTED",
-          "REJECTED",
-        ];
-
-        const nextStatus =
-          data.status ?? application.status;
+        const milestones = getMilestones(
+          nextStatus,
+          eventDate,
+        );
 
         await tx.application.update({
           where: {
@@ -285,51 +312,42 @@ export async function approveEmailReview(
                 ? application.lastActivityAt
                 : eventDate,
 
+            ...(data.classification ===
+              "APPLICATION_CONFIRMATION" &&
+            !application.appliedAt &&
+            nextStatus !== "SAVED"
+              ? {
+                  appliedAt: eventDate,
+                }
+              : {}),
+
             ...(shouldChangeStatus
               ? {
                   status: nextStatus,
 
                   firstResponseAt:
                     application.firstResponseAt ??
-                    (responseStatuses.includes(nextStatus)
-                      ? eventDate
-                      : null),
+                    milestones.firstResponseAt,
 
                   firstInterviewAt:
                     application.firstInterviewAt ??
-                    ([
-                      "INTERVIEWING",
-                      "FINAL_ROUND",
-                    ].includes(nextStatus)
-                      ? eventDate
-                      : null),
+                    milestones.firstInterviewAt,
 
                   offerReceivedAt:
                     application.offerReceivedAt ??
-                    ([
-                      "OFFER",
-                      "ACCEPTED",
-                    ].includes(nextStatus)
-                      ? eventDate
-                      : null),
+                    milestones.offerReceivedAt,
 
                   rejectedAt:
                     application.rejectedAt ??
-                    (nextStatus === "REJECTED"
-                      ? eventDate
-                      : null),
+                    milestones.rejectedAt,
 
                   acceptedAt:
                     application.acceptedAt ??
-                    (nextStatus === "ACCEPTED"
-                      ? eventDate
-                      : null),
+                    milestones.acceptedAt,
 
                   withdrawnAt:
                     application.withdrawnAt ??
-                    (nextStatus === "WITHDRAWN"
-                      ? eventDate
-                      : null),
+                    milestones.withdrawnAt,
                 }
               : {}),
           },
@@ -343,7 +361,7 @@ export async function approveEmailReview(
               previousStatus: application.status,
               newStatus: nextStatus,
               source: "EMAIL",
-              reason: "Status change approved from Gmail review",
+              reason: "Status approved through manual Gmail review",
               changedAt: eventDate,
             },
           });
@@ -375,6 +393,36 @@ export async function approveEmailReview(
         },
       });
 
+      // Preserve the original classifier output.
+      // Store the human correction as a separate record.
+      await tx.emailClassification.create({
+        data: {
+          userId,
+          emailMessageId: email.id,
+          applicationId,
+
+          type: data.classification,
+          confidence: 1,
+
+          extractedCompany: data.company,
+          extractedTitle: data.title,
+          suggestedStatus: data.status ?? null,
+
+          classifierVersion: "manual-review-v1",
+          reasoning: "Classification confirmed or corrected by user",
+
+          extractedData: {
+            source: "MANUAL_REVIEW",
+            originalClassificationId:
+              originalClassification?.id ?? null,
+            originalClassification:
+              originalClassification?.type ?? null,
+            originalConfidence:
+              originalClassification?.confidence ?? null,
+          },
+        },
+      });
+
       const resolved =
         await tx.emailReviewItem.updateMany({
           where: {
@@ -385,8 +433,9 @@ export async function approveEmailReview(
           data: {
             applicationId,
             status: "APPROVED",
-            suggestedCompany: resolvedCompany,
-            suggestedTitle: resolvedTitle,
+            suggestedCompany: data.company,
+            suggestedTitle: data.title,
+            suggestedStatus: data.status ?? null,
             reviewedAt: now,
           },
         });
@@ -448,17 +497,24 @@ export async function dismissEmailReview(
 
       const now = new Date();
 
-      await tx.emailReviewItem.updateMany({
-        where: {
-          id: reviewId,
-          userId,
-          status: "PENDING",
-        },
-        data: {
-          status: "DISMISSED",
-          reviewedAt: now,
-        },
-      });
+      const resolved =
+        await tx.emailReviewItem.updateMany({
+          where: {
+            id: reviewId,
+            userId,
+            status: "PENDING",
+          },
+          data: {
+            status: "DISMISSED",
+            reviewedAt: now,
+          },
+        });
+
+      if (resolved.count !== 1) {
+        throw new EmailReviewError(
+          "This review has already been resolved.",
+        );
+      }
 
       await tx.emailMessage.update({
         where: {

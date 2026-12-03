@@ -37,11 +37,32 @@ export async function getDashboardData(
   const weekStart = getWeekStartKey(today);
   const lastWeekStart = shiftDateKey(weekStart, -7);
 
+  // All tracked applications, including saved positions
+  // and applications with unknown submission dates.
+
+  const totalApplications = applications.length;
+
+  // Submitted applications are identified by their
+  // lifecycle status or a recorded submission date.
+  // An unknown submission date does not mean that
+  // an application was never submitted.
+
   const submitted = applications.filter(
+    (application) =>
+      application.status !== "SAVED" ||
+      application.appliedAt !== null,
+  );
+
+  const totalSubmitted = submitted.length;
+
+  // Only date-dependent submission metrics require
+  // a known application date.
+
+  const datedApplications = submitted.filter(
     (application) => application.appliedAt !== null,
   );
 
-  const totalApplications = submitted.length;
+  // Lifetime conversion milestones
 
   const totalResponses = submitted.filter(
     (application) => application.firstResponseAt !== null,
@@ -64,7 +85,7 @@ export async function getDashboardData(
   let applicationsThisWeek = 0;
   let applicationsLastWeek = 0;
 
-  for (const application of submitted) {
+  for (const application of datedApplications) {
     if (!application.appliedAt) continue;
 
     const date = getDateKey(
@@ -125,6 +146,10 @@ export async function getDashboardData(
     });
   }
 
+  // Each milestone is counted independently.
+  // A known response or interview date remains valid
+  // even when the original application date is unknown.
+
   for (const application of submitted) {
     const events = [
       {
@@ -182,11 +207,13 @@ export async function getDashboardData(
     .sort((a, b) => b.count - a.count);
 
   // Conversion milestones
+  // Use submitted applications as the denominator,
+  // not saved positions.
 
   const conversion = [
     {
       stage: "Applied",
-      count: totalApplications,
+      count: totalSubmitted,
       color: "var(--chart-1)",
     },
     {
@@ -208,7 +235,7 @@ export async function getDashboardData(
     ...stage,
     percentage: calculatePercentage(
       stage.count,
-      totalApplications,
+      totalSubmitted,
     ),
   }));
 
@@ -295,22 +322,22 @@ export async function getDashboardData(
       totalResponses,
       responseRate: calculatePercentage(
         totalResponses,
-        totalApplications,
+        totalSubmitted,
       ),
       totalInterviews,
       interviewRate: calculatePercentage(
         totalInterviews,
-        totalApplications,
+        totalSubmitted,
       ),
       totalOffers,
       offerRate: calculatePercentage(
         totalOffers,
-        totalApplications,
+        totalSubmitted,
       ),
       totalRejections,
       rejectionRate: calculatePercentage(
         totalRejections,
-        totalApplications,
+        totalSubmitted,
       ),
       averageTargetSalary: calculateAverage(salaryValues),
     },
