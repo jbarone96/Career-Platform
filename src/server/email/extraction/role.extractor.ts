@@ -8,13 +8,16 @@ import {
 } from "../matching/matching.utils";
 
 const SUBJECT_PATTERNS = [
+  // Application subjects containing a role and company.
+  /\b(?:your\s+)?application (?:to|for)\s+(.+)\s+at\s+.+$/i,
+
+  /thank(?:s| you) for applying (?:to|for)\s+(.+)\s+at\s+.+$/i,
+
   /received your application for\s+(.+?)(?:\s+at\s+.+)?[!.]?$/i,
 
   /thank(?:s| you) for applying to .+?\s+\|\s+(.+)$/i,
 
   /invitation to interview for:\s*(.+)$/i,
-
-  /your application for\s+(.+?)\s+at\s+.+/i,
 
   /application for\s+(.+?)\s+(?:position|role)\b/i,
 
@@ -44,7 +47,7 @@ const BODY_PATTERNS = [
 
   /applying for\s+(?:the\s+)?(.+?)\s+at\s+/i,
 
-  /application for\s+(?:the\s+)?(.+?)\s+at\s+/i,
+  /application (?:for|to)\s+(?:the\s+)?(.+?)\s+at\s+/i,
 
   /interview for\s+(?:the\s+)?(.+?)\s+(?:position|role|opening)\b/i,
 

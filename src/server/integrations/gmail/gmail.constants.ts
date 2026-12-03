@@ -7,7 +7,7 @@ export const GMAIL_SYNC_CONFIG = {
   pageSize: 100,
   maxMessagesPerSync: 500,
   concurrency: 5,
-  classifierVersion: "1.0.0",
+  classifierVersion: "2.1.1",
 } as const;
 
 export const GMAIL_ROUTES = {

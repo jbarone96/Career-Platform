@@ -1,5 +1,3 @@
-import "server-only";
-
 import type { ParsedGmailMessage } from
   "@/server/integrations/gmail/gmail.types";
 
@@ -7,69 +5,30 @@ import type { ClassificationResult } from
   "./classification.types";
 
 import { EMAIL_PATTERNS } from "./patterns";
+import { CLASSIFICATION_RULES } from "./rules";
+import { sanitizeEmail } from "./sanitize-email";
 
-interface ClassificationRule {
-  patterns: readonly RegExp[];
-  type: ClassificationResult["type"];
-  status: ClassificationResult["suggestedStatus"];
-  confidence: number;
+const uncertainRejection =
+  /\b(?:unfortunately|regret to inform|not (?:be )?(?:moving|move|proceeding|proceed|advancing|advance) forward|other candidates|not selected|unsuccessful|no longer (?:considering|under consideration))\b/i;
+
+const conditionalUpdate =
+  /\b(?:if|should)\s+(?:we|you|your application)\b[^.!?\n]{0,160}\b(?:offer|interview|reject|selected|move forward|assessment)\b/i;
+
+function unknown(
+  reasoning: string,
+): ClassificationResult {
+  return {
+    type: "UNKNOWN",
+    confidence: 0,
+    suggestedStatus: null,
+    reasoning,
+  };
 }
-
-const RULES: ClassificationRule[] = [
-  {
-    patterns: EMAIL_PATTERNS.rejection,
-    type: "REJECTION",
-    status: "REJECTED",
-    confidence: 0.95,
-  },
-  {
-    patterns: EMAIL_PATTERNS.offer,
-    type: "OFFER",
-    status: "OFFER",
-    confidence: 0.95,
-  },
-  {
-    patterns: EMAIL_PATTERNS.interviewConfirmation,
-    type: "INTERVIEW_CONFIRMATION",
-    status: "INTERVIEWING",
-    confidence: 0.95,
-  },
-  {
-    patterns: EMAIL_PATTERNS.interviewRequest,
-    type: "INTERVIEW_REQUEST",
-    status: "INTERVIEWING",
-    confidence: 0.90,
-  },
-  {
-    patterns: EMAIL_PATTERNS.screening,
-    type: "SCREENING_REQUEST",
-    status: "SCREENING",
-    confidence: 0.90,
-  },
-  {
-    patterns: EMAIL_PATTERNS.assessment,
-    type: "ASSESSMENT_REQUEST",
-    status: "ASSESSMENT",
-    confidence: 0.85,
-  },
-  {
-    patterns: EMAIL_PATTERNS.applicationConfirmation,
-    type: "APPLICATION_CONFIRMATION",
-    status: "APPLIED",
-    confidence: 0.95,
-  },
-  {
-    patterns: EMAIL_PATTERNS.recruiterOutreach,
-    type: "RECRUITER_OUTREACH",
-    status: null,
-    confidence: 0.75,
-  },
-];
 
 export function classifyEmail(
   message: ParsedGmailMessage,
 ): ClassificationResult {
-    if (
+  if (
     EMAIL_PATTERNS.unrelated.some(
       (pattern) => pattern.test(message.subject),
     )
@@ -81,30 +40,76 @@ export function classifyEmail(
       reasoning: "Matched unrelated email subject",
     };
   }
+
+  const sanitized = sanitizeEmail(message);
+
   const text = [
-    message.subject,
-    message.body || message.snippet,
+    sanitized.subject,
+    sanitized.body,
   ].join("\n");
 
-  for (const rule of RULES) {
-    const matched = rule.patterns.find(
+  if (
+    EMAIL_PATTERNS.ambiguous.some(
       (pattern) => pattern.test(text),
+    ) ||
+    conditionalUpdate.test(text)
+  ) {
+    return unknown(
+      "Email contains cancellation, conditional, or ambiguous language",
     );
-
-    if (matched) {
-      return {
-        type: rule.type,
-        confidence: rule.confidence,
-        suggestedStatus: rule.status,
-        reasoning: `Matched ${rule.type.toLowerCase()} pattern`,
-      };
-    }
   }
 
+  const matchedRules = CLASSIFICATION_RULES.filter(
+    (rule) =>
+      rule.patterns.some(
+        (pattern) => pattern.test(text),
+      ),
+  );
+
+  if (!matchedRules.length) {
+    return unknown(
+      "No recognized classification pattern",
+    );
+  }
+
+  if (
+    uncertainRejection.test(text) &&
+    !matchedRules.some(
+      (rule) => rule.type === "REJECTION",
+    )
+  ) {
+    return unknown(
+      "Possible rejection without a definitive rejection pattern",
+    );
+  }
+
+  // Application confirmations and recruiter outreach
+  // can appear alongside more specific hiring updates.
+
+  const actionableRules = matchedRules.filter(
+    (rule) =>
+      rule.type !== "APPLICATION_CONFIRMATION" &&
+      rule.type !== "RECRUITER_OUTREACH",
+  );
+
+  const distinctStatuses = new Set(
+    actionableRules.map((rule) => rule.status),
+  );
+
+  if (distinctStatuses.size > 1) {
+    return unknown(
+      "Conflicting hiring status signals detected",
+    );
+  }
+
+  const rule =
+    actionableRules[0] ?? matchedRules[0];
+
   return {
-    type: "UNKNOWN",
-    confidence: 0,
-    suggestedStatus: null,
-    reasoning: "No recognized classification pattern",
+    type: rule.type,
+    confidence: rule.confidence,
+    suggestedStatus: rule.status,
+    reasoning:
+      `Matched ${rule.type.toLowerCase()} pattern`,
   };
 }

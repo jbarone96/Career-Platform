@@ -5,9 +5,15 @@ import type { ParsedGmailMessage } from
 
 import {
   cleanExtractedCompany,
+  cleanExtractedRole,
 } from "../matching/matching.utils";
 
 const SUBJECT_PATTERNS = [
+  // Subjects containing both a role and company.
+  /\b(?:your\s+)?application (?:to|for)\s+.+?\s+at\s+(.+)$/i,
+
+  /thank(?:s| you) for applying (?:to|for)\s+.+?\s+at\s+(.+)$/i,
+
   /thank(?:s| you) for applying (?:to|at)\s+(.+)/i,
 
   /thank(?:s| you) for your interest in\s+(.+)/i,
@@ -15,8 +21,6 @@ const SUBJECT_PATTERNS = [
   /(?:we['’]ve|we have|we) received your application (?:at|to)\s+(.+)/i,
 
   /your application was sent to\s+(.+)/i,
-
-  /your application for .+?\s+at\s+(.+)/i,
 
   /an update from (.+?) about your application/i,
 
@@ -34,7 +38,7 @@ const SUBJECT_PATTERNS = [
 ];
 
 const BODY_PATTERNS = [
-  /(?:company name|employer):[ \t]*([^\r\n]+)/i,
+  /^[ \t]*(?:company(?: name)?|employer):[ \t]*([^\r\n]+)/im,
 
   /(?:joining|join)\s+(?:our|the)\s+team\s+at\s+([^\r\n!?]+)/i,
 
@@ -42,7 +46,7 @@ const BODY_PATTERNS = [
 
   /thank(?:s| you) for applying (?:for|to)\s+.+?\s+at\s+([^\r\n!?]+)/i,
 
-  /your application for .+?\s+at\s+([^\r\n!?]+)/i,
+  /your application (?:for|to)\s+.+?\s+at\s+([^\r\n!?]+)/i,
 
   /applying for .+?\s+at\s+([^\r\n!?]+)/i,
 
@@ -80,9 +84,38 @@ function extractFromPatterns(
   return null;
 }
 
+function extractRoleAndCompany(
+  value: string,
+): string | null {
+  const match = value.match(
+    /\b(?:your\s+)?application (?:to|for)\s+(.+)\s+at\s+([^\r\n]+)$/im,
+  );
+
+  if (!match?.[1] || !match[2]) {
+    return null;
+  }
+
+  const role = cleanExtractedRole(match[1]);
+
+  if (!role) {
+    return null;
+  }
+
+  return cleanExtractedCompany(match[2]);
+}
+
 export function extractCompany(
   message: ParsedGmailMessage,
 ): string | null {
+  const structuredSubjectCompany =
+    extractRoleAndCompany(
+      message.subject ?? "",
+    );
+
+  if (structuredSubjectCompany) {
+    return structuredSubjectCompany;
+  }
+
   const subjectCompany = extractFromPatterns(
     message.subject ?? "",
     SUBJECT_PATTERNS,

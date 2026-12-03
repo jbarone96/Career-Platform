@@ -50,6 +50,78 @@ import type {
 const SELECT_CLASS =
   "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20";
 
+type ReviewSort =
+  | "NEWEST"
+  | "OLDEST"
+  | "LOWEST_CONFIDENCE"
+  | "HIGHEST_CONFIDENCE";
+
+const SORT_OPTIONS: {
+  value: ReviewSort;
+  label: string;
+}[] = [
+  {
+    value: "NEWEST",
+    label: "Newest first",
+  },
+  {
+    value: "OLDEST",
+    label: "Oldest first",
+  },
+  {
+    value: "LOWEST_CONFIDENCE",
+    label: "Lowest confidence",
+  },
+  {
+    value: "HIGHEST_CONFIDENCE",
+    label: "Highest confidence",
+  },
+];
+
+function compareReviewItems(
+  first: EmailReviewItem,
+  second: EmailReviewItem,
+  sort: ReviewSort,
+): number {
+  const firstDate = new Date(
+    first.receivedAt,
+  ).getTime();
+
+  const secondDate = new Date(
+    second.receivedAt,
+  ).getTime();
+
+  const newestFirst =
+    secondDate - firstDate ||
+    second.id.localeCompare(first.id);
+
+  switch (sort) {
+    case "OLDEST":
+      return (
+        firstDate - secondDate ||
+        first.id.localeCompare(second.id)
+      );
+
+    case "LOWEST_CONFIDENCE":
+      return (
+        (first.confidence ?? -1) -
+          (second.confidence ?? -1) ||
+        newestFirst
+      );
+
+    case "HIGHEST_CONFIDENCE":
+      return (
+        (second.confidence ?? -1) -
+          (first.confidence ?? -1) ||
+        newestFirst
+      );
+
+    case "NEWEST":
+    default:
+      return newestFirst;
+  }
+}
+
 function formatLabel(value: string) {
   return value
     .toLowerCase()
@@ -235,6 +307,16 @@ function EmailReviewCard({
     event.preventDefault();
 
     if (pending || !valid || confirmDismiss) return;
+
+    if (
+      mode === "CREATE" &&
+      matchingApplications.length > 0
+    ) {
+      setError(
+        "A matching application already exists. Link this email instead.",
+      );
+      return;
+    }
 
     setPending("APPROVE");
     setError("");
@@ -809,6 +891,9 @@ export function EmailReviewQueue({
 
   const [search, setSearch] = useState("");
 
+  const [sort, setSort] =
+    useState<ReviewSort>("NEWEST");
+
   const [resolvedIds, setResolvedIds] =
     useState<string[]>([]);
 
@@ -818,20 +903,25 @@ export function EmailReviewQueue({
 
   const query = search.trim().toLowerCase();
 
-  const visibleItems = remainingItems.filter(
-    (item) =>
-      !query ||
-      [
-        item.subject,
-        item.senderName,
-        item.senderEmail,
-        item.suggestedCompany,
-        item.suggestedTitle,
-        item.classification,
-      ].some((value) =>
-        value?.toLowerCase().includes(query),
-      ),
-  );
+  const visibleItems = remainingItems
+    .filter(
+      (item) =>
+        !query ||
+        [
+          item.subject,
+          item.senderName,
+          item.senderEmail,
+          item.suggestedCompany,
+          item.suggestedTitle,
+          item.classification,
+          item.snippet,
+        ].some((value) =>
+          value?.toLowerCase().includes(query),
+        ),
+    )
+    .sort((first, second) =>
+      compareReviewItems(first, second, sort),
+    );
 
   const metrics = [
     {
@@ -912,7 +1002,7 @@ export function EmailReviewQueue({
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-lg font-semibold">
                 Pending emails
@@ -924,15 +1014,40 @@ export function EmailReviewQueue({
               </p>
             </div>
 
-            <div className="w-full sm:w-72">
-              <Input
-                value={search}
-                onChange={(event) =>
-                  setSearch(event.target.value)
-                }
-                placeholder="Search review queue..."
-                aria-label="Search review queue"
-              />
+            <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-center">
+              <div className="w-full sm:w-64 lg:w-72">
+                <Input
+                  value={search}
+                  onChange={(event) =>
+                    setSearch(event.target.value)
+                  }
+                  placeholder="Search review queue..."
+                  aria-label="Search review queue"
+                  className="h-10"
+                />
+              </div>
+
+              <div className="w-full shrink-0 sm:w-48">
+                <select
+                  value={sort}
+                  onChange={(event) =>
+                    setSort(
+                      event.target.value as ReviewSort,
+                    )
+                  }
+                  aria-label="Sort review queue"
+                  className={SELECT_CLASS}
+                >
+                  {SORT_OPTIONS.map((option) => (
+                    <option
+                      key={option.value}
+                      value={option.value}
+                    >
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 

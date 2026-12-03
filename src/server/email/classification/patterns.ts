@@ -1,63 +1,80 @@
 export const EMAIL_PATTERNS = {
   rejection: [
-    /not moving forward/i,
-    /not be moving forward/i,
-    /not move forward/i,
-    /decided to pursue other candidates/i,
-    /decided not to proceed/i,
-    /unable to offer you/i,
-    /will not be progressing/i,
-    /will not be moving forward/i,
-    /other candidates whose/i,
-    /not selected for/i,
-    /not been selected/i,
-    /regret to inform you/i,
-    /not advancing your application/i,
-    /will not be proceeding/i,
+    /\b(?:we|our team)\s+(?:have\s+)?(?:decided|chosen)\s+not to (?:proceed|move forward|advance)\b/i,
+
+    /\b(?:we|our team)\s+(?:will not|won't|will unfortunately not)\s+be (?:moving forward|proceeding|progressing)\b/i,
+
+    /\b(?:we are|we're)\s+(?:unfortunately\s+)?not moving forward with your (?:application|candidacy)\b/i,
+
+    /\bdecided to pursue other candidates\b/i,
+
+    /\byour application (?:was|has been)\s+(?:unsuccessful|declined|rejected)\b/i,
+
+    /\byou (?:were|have been)\s+not selected for (?:the|this)\s+(?:position|role)\b/i,
+
+    /\byou (?:were not|have not been)\s+selected for (?:the|this)\s+(?:position|role)\b/i,
+
+    /\bwe (?:are|were)\s+unable to offer you (?:the|this)\s+(?:position|role)\b/i,
+
+    /\bwe will not be advancing your application\b/i,
+
+    /\bwe have decided to move forward with other candidates\b/i,
   ],
 
   offer: [
-    /pleased to offer you (?:the|a) position/i,
-    /formal offer of employment/i,
-    /employment offer letter/i,
-    /excited to extend (?:you )?an offer/i,
-    /offer you employment/i,
+    /\b(?:we are|we're)\s+pleased to offer you (?:the|a) position\b/i,
+
+    /\b(?:we are|we're)\s+excited to extend (?:you )?an offer of employment\b/i,
+
+    /\bplease (?:find|review|see)\s+(?:the attached|your attached|your)\s+(?:employment )?offer letter\b/i,
+
+    /\bwe would like to formally offer you (?:the|a) position\b/i,
+
+    /\bwe are pleased to offer you employment\b/i,
   ],
 
   interviewConfirmation: [
-    /your interview is confirmed/i,
-    /interview has been scheduled/i,
-    /confirming your interview/i,
-    /interview confirmation/i,
+    /\byour interview is confirmed\b/i,
+
+    /\byour interview has been scheduled\b/i,
+
+    /\bwe are confirming your interview\b/i,
+
+    /\bthis is to confirm your interview\b/i,
+
+    /\byour upcoming interview is scheduled for\b/i,
   ],
 
   interviewRequest: [
-    /invite you (?:to|for) an interview/i,
-    /schedule (?:an|your) interview/i,
-    /availability for an interview/i,
-    /would like to interview you/i,
-    /interview invitation/i,
-    /schedule a technical interview/i,
-    /invitation to interview for/i,
-    /invitation to interview with/i,
-    /invite you to meet with/i,
-    /invited to interview/i,
+    /\b(?:we would like to|we'd like to|we are pleased to|we're excited to)\s+invite you (?:to|for) an interview\b/i,
+
+    /\bplease (?:schedule|book|select a time for)\s+(?:an|your|a technical)\s+interview\b/i,
+
+    /\b(?:provide|share|send us)\s+your availability for an interview\b/i,
+
+    /\bwe would like to interview you\b/i,
+
+    /\byou (?:are|have been)\s+invited to interview\b/i,
+
+    /\bwe would like to schedule (?:an|your|a technical)\s+interview\b/i,
   ],
 
   screening: [
-    /schedule (?:a|an) introductory call/i,
-    /schedule (?:a|an) phone screen/i,
-    /initial screening call/i,
-    /availability for a quick call/i,
-    /schedule a recruiter screen/i,
+    /\b(?:we would like to|we'd like to|please)\s+schedule (?:a|an)\s+(?:introductory call|phone screen|recruiter screen|screening call)\b/i,
+
+    /\b(?:provide|share|send us)\s+your availability for (?:a|an)\s+(?:introductory call|phone screen|recruiter screen|screening call)\b/i,
+
+    /\bwe would like to arrange (?:a|an)\s+(?:introductory call|phone screen|screening call)\b/i,
   ],
 
   assessment: [
-    /complete (?:a|the|your) assessment/i,
-    /coding assessment/i,
-    /technical assessment/i,
-    /take-home assignment/i,
-    /coding challenge/i,
+    /\b(?:please|we would like you to|you are invited to)\s+complete (?:a|the|your)\s+(?:coding |technical |online )?assessment\b/i,
+
+    /\bplease complete (?:the|your|this)\s+(?:coding challenge|take-home assignment)\b/i,
+
+    /\bwe invite you to complete (?:a|the|your)\s+(?:coding challenge|technical assessment|take-home assignment)\b/i,
+
+    /\byour assessment is due\b/i,
   ],
 
   applicationConfirmation: [
@@ -95,5 +112,21 @@ export const EMAIL_PATTERNS = {
     /^view .+ jobs and your next steps/i,
     /^view .+ post and your next steps/i,
     /^tech connect:/i,
-],
+  ],
+
+  ambiguous: [
+    /\b(?:interview|assessment|phone screen)\s+(?:has been|is|was)\s+(?:cancelled|canceled|postponed|rescheduled)\b/i,
+
+    /\b(?:cancel|postpone|reschedule)\s+(?:your|the|our)\s+(?:interview|assessment|phone screen)\b/i,
+
+    /\b(?:withdraw|rescind|revoke)\s+(?:the|our|your)\s+offer\b/i,
+
+    /\b(?:position|role)\s+(?:has been|is|was)\s+(?:closed|cancelled|canceled|put on hold)\b/i,
+
+    /\b(?:if|should)\s+we\s+(?:decide|choose)\s+not to (?:proceed|move forward)\b/i,
+
+    /\bif you are not selected\b/i,
+
+    /\bif we are unable to offer you\b/i,
+  ],
 } as const;

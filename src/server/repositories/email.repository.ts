@@ -31,11 +31,16 @@ export async function getEmailReviewQueue(
           },
         },
       },
-      orderBy: {
-        emailMessage: {
-          receivedAt: "asc",
+      orderBy: [
+        {
+          emailMessage: {
+            receivedAt: "desc",
+          },
         },
-      },
+        {
+          id: "desc",
+        },
+      ],
     }),
 
     prisma.application.findMany({
