@@ -99,9 +99,7 @@ export const syncGmailJob =
                 userId,
 
                 provider: "GMAIL",
-
                 status: "ACTIVE",
-
                 autoSyncEnabled: true,
 
                 encryptedRefreshToken: {
@@ -125,6 +123,9 @@ export const syncGmailJob =
                     OR: [
                       {
                         syncLeaseId: null,
+                      },
+                      {
+                        syncLeaseExpiresAt: null,
                       },
                       {
                         syncLeaseExpiresAt: {
@@ -165,9 +166,7 @@ export const syncGmailJob =
               skipped: false,
 
               runId: result.runId,
-
               mode: result.mode,
-
               status: result.status,
 
               matchedMessages:
@@ -201,6 +200,7 @@ export const syncGmailJob =
             if (error instanceof GmailSyncError) {
               switch (error.code) {
                 case "SYNC_IN_PROGRESS":
+                case "SYNC_NOT_DUE":
                 case "INTEGRATION_NOT_FOUND":
                 case "INTEGRATION_INACTIVE":
                 case "AUTO_SYNC_DISABLED":

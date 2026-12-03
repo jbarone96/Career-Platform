@@ -3,6 +3,7 @@ export type GmailSyncErrorCode =
   | "INTEGRATION_INACTIVE"
   | "AUTO_SYNC_DISABLED"
   | "SYNC_IN_PROGRESS"
+  | "SYNC_NOT_DUE"
   | "LEASE_LOST"
   | "AUTHORIZATION_FAILED"
   | "HISTORY_EXPIRED"
@@ -29,26 +30,32 @@ export class GmailSyncError extends Error {
   }
 }
 
-export function getGmailErrorStatus(
-  error: unknown,
-): number | null {
+function asRecord(
+  value: unknown,
+): Record<string, unknown> | null {
   if (
-    typeof error !== "object" ||
-    error === null
+    typeof value !== "object" ||
+    value === null
   ) {
     return null;
   }
 
-  const candidate = error as {
-    code?: unknown;
-    status?: unknown;
-    response?: {
-      status?: unknown;
-    };
-  };
+  return value as Record<string, unknown>;
+}
+
+export function getGmailErrorStatus(
+  error: unknown,
+): number | null {
+  const candidate = asRecord(error);
+
+  if (!candidate) {
+    return null;
+  }
+
+  const response = asRecord(candidate.response);
 
   const values = [
-    candidate.response?.status,
+    response?.status,
     candidate.status,
     candidate.code,
   ];
@@ -78,6 +85,57 @@ export function getGmailErrorStatus(
   return null;
 }
 
+function getGoogleErrorReasons(
+  error: unknown,
+): Set<string> {
+  const reasons = new Set<string>();
+
+  const candidate = asRecord(error);
+  const response = asRecord(candidate?.response);
+  const data = asRecord(response?.data);
+  const googleError = asRecord(data?.error);
+
+  function add(value: unknown) {
+    if (typeof value === "string") {
+      reasons.add(value.toLowerCase());
+    }
+  }
+
+  add(candidate?.code);
+  add(candidate?.reason);
+  add(data?.error);
+  add(googleError?.status);
+
+  const collections = [
+    candidate?.errors,
+    googleError?.errors,
+    googleError?.details,
+  ];
+
+  for (const collection of collections) {
+    if (!Array.isArray(collection)) {
+      continue;
+    }
+
+    for (const item of collection) {
+      const entry = asRecord(item);
+
+      add(entry?.reason);
+    }
+  }
+
+  return reasons;
+}
+
+export function isValidSyncHistoryId(
+  value: unknown,
+): value is string {
+  return (
+    typeof value === "string" &&
+    /^[1-9]\d*$/.test(value)
+  );
+}
+
 export function normalizeGmailSyncError(
   error: unknown,
 ): GmailSyncError {
@@ -86,15 +144,23 @@ export function normalizeGmailSyncError(
   }
 
   const status = getGmailErrorStatus(error);
+  const reasons = getGoogleErrorReasons(error);
 
-  if (status === 401) {
-    return new GmailSyncError(
-      "AUTHORIZATION_FAILED",
-      "Gmail authorization failed. Reconnect your account.",
-    );
-  }
+  const rateLimitReasons = [
+    "ratelimitexceeded",
+    "userratelimitexceeded",
+    "dailylimitexceeded",
+    "quotaexceeded",
+    "resource_exhausted",
+    "rate_limit_exceeded",
+  ];
 
-  if (status === 429) {
+  if (
+    status === 429 ||
+    rateLimitReasons.some(
+      (reason) => reasons.has(reason),
+    )
+  ) {
     return new GmailSyncError(
       "GMAIL_RATE_LIMITED",
       "Gmail temporarily rate-limited synchronization.",
@@ -102,7 +168,32 @@ export function normalizeGmailSyncError(
     );
   }
 
-  if (status !== null && status >= 500) {
+  const authorizationReasons = [
+    "invalid_grant",
+    "invalid_token",
+    "unauthenticated",
+    "autherror",
+    "insufficientpermissions",
+    "access_token_scope_insufficient",
+    "insufficient_scope",
+  ];
+
+  if (
+    status === 401 ||
+    authorizationReasons.some(
+      (reason) => reasons.has(reason),
+    )
+  ) {
+    return new GmailSyncError(
+      "AUTHORIZATION_FAILED",
+      "Gmail authorization failed. Reconnect your account.",
+    );
+  }
+
+  if (
+    status === 408 ||
+    (status !== null && status >= 500)
+  ) {
     return new GmailSyncError(
       "GMAIL_REQUEST_FAILED",
       "Gmail is temporarily unavailable.",

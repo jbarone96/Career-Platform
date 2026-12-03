@@ -14,9 +14,14 @@ import {
   decrypt,
 } from "@/server/security/encryption";
 
-import { GmailSyncError } from "./gmail.sync.errors";
+import {
+  GmailSyncError,
+  normalizeGmailSyncError,
+} from "./gmail.sync.errors";
 
-import type { GmailSyncLease } from "./gmail.sync.types";
+import type {
+  GmailSyncLease,
+} from "./gmail.sync.types";
 
 export function generateGmailAuthorizationUrl(
   state: string,
@@ -60,7 +65,8 @@ export async function connectGmailAccount(
     );
   }
 
-  const email = profile.emailAddress.toLowerCase();
+  const email =
+    profile.emailAddress.toLowerCase();
 
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`
@@ -116,11 +122,6 @@ export async function connectGmailAccount(
 
       syncLeaseId: null,
       syncLeaseExpiresAt: null,
-
-      syncPageToken: null,
-      syncWindowStartAt: null,
-      syncWindowEndAt: null,
-      syncStartHistoryId: null,
     };
 
     const integration =
@@ -149,6 +150,7 @@ export async function connectGmailAccount(
         integrationId: integration.id,
         status: "RUNNING",
       },
+
       data: {
         status: "FAILED",
         completedAt: new Date(),
@@ -204,37 +206,64 @@ export async function getAuthorizedGmailClient(
       },
     });
 
-  if (!integration?.encryptedRefreshToken) {
+  if (!integration) {
+    throw new GmailSyncError(
+      lease
+        ? "LEASE_LOST"
+        : "INTEGRATION_NOT_FOUND",
+
+      lease
+        ? "Synchronization ownership changed."
+        : "Gmail integration was not found.",
+    );
+  }
+
+  if (!integration.encryptedRefreshToken) {
     throw new GmailSyncError(
       "AUTHORIZATION_FAILED",
-      "Gmail account is not connected or synchronization ownership changed.",
+      "Gmail authorization is missing. Reconnect your account.",
     );
   }
 
   const oauth = createGmailOAuthClient();
 
-  oauth.setCredentials({
-    access_token:
-      integration.encryptedAccessToken
-        ? decrypt(
-            integration.encryptedAccessToken,
-          )
-        : undefined,
+  try {
+    oauth.setCredentials({
+      access_token:
+        integration.encryptedAccessToken
+          ? decrypt(
+              integration.encryptedAccessToken,
+            )
+          : undefined,
 
-    refresh_token: decrypt(
-      integration.encryptedRefreshToken,
-    ),
+      refresh_token: decrypt(
+        integration.encryptedRefreshToken,
+      ),
 
-    expiry_date:
-      integration.tokenExpiresAt?.getTime(),
-  });
+      expiry_date:
+        integration.tokenExpiresAt?.getTime(),
+    });
+  } catch {
+    throw new GmailSyncError(
+      "AUTHORIZATION_FAILED",
+      "Stored Gmail credentials could not be read. Reconnect your account.",
+    );
+  }
 
-  const { token } = await oauth.getAccessToken();
+  let token: string | null | undefined;
+
+  try {
+    const result = await oauth.getAccessToken();
+
+    token = result.token;
+  } catch (error) {
+    throw normalizeGmailSyncError(error);
+  }
 
   if (!token) {
     throw new GmailSyncError(
       "AUTHORIZATION_FAILED",
-      "Unable to authorize Gmail client.",
+      "Unable to authorize Gmail client. Reconnect your account.",
     );
   }
 
@@ -270,7 +299,8 @@ export async function getAuthorizedGmailClient(
       },
 
       data: {
-        encryptedAccessToken: encrypt(token),
+        encryptedAccessToken:
+          encrypt(token),
 
         encryptedRefreshToken:
           credentials.refresh_token

@@ -3,90 +3,118 @@ import "server-only";
 import { prisma } from "@/server/db/client";
 
 import { getAuthorizedGmailClient } from "./gmail.auth";
-
 import { GMAIL_SYNC_CONFIG } from "./gmail.constants";
-
-import { discoverGmailMessages } from "./gmail.discovery";
-
-import {
-  getGmailMessageMetadata,
-  isPotentialJobEmail,
-  isExcludedGmailMessage,
-} from "./gmail.message-filter";
-
 import { parseGmailMessage } from "./gmail.parser";
-
-import {
-  acquireGmailSyncLease,
-  renewGmailSyncLease,
-  assertGmailSyncLease,
-  completeGmailSync,
-  failGmailSync,
-} from "./gmail.sync.repository";
-
-import {
-  GmailSyncError,
-  getGmailErrorStatus,
-  normalizeGmailSyncError,
-} from "./gmail.sync.errors";
-
-import {
-  createEmptySyncSummary,
-} from "./gmail.sync.types";
-
-import type {
-  GmailSyncOptions,
-  GmailSyncResult,
-} from "./gmail.sync.types";
-
-import type { ParsedGmailMessage } from "./gmail.types";
 
 import {
   processEmail,
 } from "@/server/email/processing/email.processor";
 
-type MessageFetchResult =
-  | {
-      type: "MESSAGE";
-      message: ParsedGmailMessage;
-    }
-  | {
-      type: "IGNORED";
-    };
+import {
+  acquireGmailSyncLease,
+  assertGmailSyncLease,
+  renewGmailSyncLease,
+  completeGmailSync,
+  failGmailSync,
+} from "./gmail.sync.repository";
 
-const DATABASE_BATCH_SIZE = 500;
+import {
+  listPendingSyncQueueItems,
+  listReadySyncQueueItems,
+  recordSyncQueueAttempt,
+  markSyncQueueItemReady,
+  markSyncQueueItemTerminal,
+  recordSyncQueueItemFailure,
+  getSyncBatchCompletion,
+} from "./gmail.queue.repository";
+
+import {
+  discoverDurableGmailBatch,
+} from "./gmail.durable-discovery";
+
+import {
+  inspectDurableGmailMessage,
+  retrieveDurableGmailMessage,
+} from "./gmail.durable-messages";
+
+import {
+  createGmailExecutionBudget,
+  GMAIL_EXECUTION_CONFIG,
+} from "./gmail.execution";
+
+import {
+  GmailSyncError,
+  normalizeGmailSyncError,
+} from "./gmail.sync.errors";
+
+import {
+  createEmptySyncSummary,
+  type GmailSyncOptions,
+  type GmailSyncResult,
+} from "./gmail.sync.types";
+
+function isFatalSyncError(
+  error: GmailSyncError,
+): boolean {
+  return [
+    "LEASE_LOST",
+    "SYNC_IN_PROGRESS",
+    "INTEGRATION_NOT_FOUND",
+    "INTEGRATION_INACTIVE",
+    "AUTO_SYNC_DISABLED",
+    "AUTHORIZATION_FAILED",
+    "GMAIL_RATE_LIMITED",
+  ].includes(error.code);
+}
 
 export async function runGmailSync(
   userId: string,
   integrationId: string,
   options: GmailSyncOptions = {},
 ): Promise<GmailSyncResult> {
-  const trigger = options.trigger ?? "MANUAL";
+  const budget =
+    createGmailExecutionBudget();
 
-  const lease = await acquireGmailSyncLease({
-    userId,
-    integrationId,
-    trigger,
-    forceFull: options.forceFull,
-  });
+  const lease =
+    await acquireGmailSyncLease({
+      userId,
+      integrationId,
 
-  const summary = createEmptySyncSummary(
-    GMAIL_SYNC_CONFIG.initialLookbackDays,
-  );
+      trigger:
+        options.trigger ?? "MANUAL",
 
-  let lastRenewalAt = Date.now();
+      forceFull:
+        options.forceFull ?? false,
+    });
+
+  const summary =
+    createEmptySyncSummary(
+      GMAIL_SYNC_CONFIG.initialLookbackDays,
+    );
+
+  let lastRenewedAt =
+    Date.now();
 
   async function heartbeat() {
+    const now = Date.now();
+
     if (
-      Date.now() - lastRenewalAt >=
+      now - lastRenewedAt >=
       GMAIL_SYNC_CONFIG.leaseRenewalIntervalMs
     ) {
-      await renewGmailSyncLease(lease);
+      await renewGmailSyncLease(
+        lease,
+      );
 
-      lastRenewalAt = Date.now();
-    } else {
-      await assertGmailSyncLease(lease);
+      lastRenewedAt =
+        Date.now();
+
+      return;
     }
+
+    await assertGmailSyncLease(
+      lease,
+    );
   }
 
   try {
@@ -98,154 +126,209 @@ export async function runGmailSync(
       );
 
     const discovery =
-      await discoverGmailMessages({
+      await discoverDurableGmailBatch({
         gmail,
-        historyId: integration.historyId,
-        lastSyncedAt: integration.lastSyncedAt,
-        forceFull: options.forceFull,
+        lease,
+
+        historyId:
+          integration.historyId,
+
+        lastSyncedAt:
+          integration.lastSyncedAt,
+
+        forceFull:
+          options.forceFull,
+
+        budget,
         heartbeat,
       });
 
-    const uniqueIds = [
-      ...new Set(discovery.messageIds),
-    ];
+    const batch =
+      discovery.batch;
 
-    summary.matchedMessages = uniqueIds.length;
+    summary.matchedMessages =
+      discovery.messagesDiscovered;
 
-    const existingIds = new Set<string>();
+    // No batch was created because the
+    // execution budget was already exhausted.
+    if (!batch) {
+      summary.hasMore = true;
 
-    for (
-      let index = 0;
-      index < uniqueIds.length;
-      index += DATABASE_BATCH_SIZE
-    ) {
-      await heartbeat();
-
-      const batch = uniqueIds.slice(
-        index,
-        index + DATABASE_BATCH_SIZE,
-      );
-
-      const existingMessages =
-        await prisma.emailMessage.findMany({
-          where: {
-            userId,
-            integrationId,
-
-            providerMessageId: {
-              in: batch,
-            },
-          },
-
-          select: {
-            providerMessageId: true,
-          },
-        });
-
-      for (const message of existingMessages) {
-        existingIds.add(
-          message.providerMessageId,
-        );
-      }
+      return await completeGmailSync({
+        lease,
+        summary,
+        mode: lease.mode,
+      });
     }
 
-    const pendingIds = uniqueIds.filter(
-      (id) => !existingIds.has(id),
+    // Discovery must finish before we inspect
+    // metadata or process application events.
+    if (!discovery.discoveryComplete) {
+      summary.hasMore = true;
+
+      return await completeGmailSync({
+        lease,
+        summary,
+        mode: batch.mode,
+        batchId: batch.id,
+      });
+    }
+
+    const pending =
+      await listPendingSyncQueueItems({
+        lease,
+        batchId: batch.id,
+
+        limit:
+          GMAIL_EXECUTION_CONFIG.maxMetadataMessagesPerRun,
+      });
+
+    // Avoid retrieving messages that have
+    // already been durably processed.
+    const existingMessages =
+      pending.length > 0
+        ? await prisma.emailMessage.findMany({
+            where: {
+              userId,
+              integrationId,
+
+              providerMessageId: {
+                in: pending.map(
+                  (item) =>
+                    item.providerMessageId,
+                ),
+              },
+
+              processingStatus: {
+                in: [
+                  "PROCESSED",
+                  "NEEDS_REVIEW",
+                  "IGNORED",
+                ],
+              },
+            },
+
+            select: {
+              providerMessageId: true,
+            },
+          })
+        : [];
+
+    const existingIds = new Set(
+      existingMessages.map(
+        (message) =>
+          message.providerMessageId,
+      ),
     );
 
-    summary.duplicates =
-      uniqueIds.length - pendingIds.length;
-
-    const messages: ParsedGmailMessage[] = [];
-
     const concurrency =
-      GMAIL_SYNC_CONFIG.concurrency;
+      GMAIL_EXECUTION_CONFIG.concurrency;
 
+    // Metadata requests may run concurrently.
+    // Queue mutations remain lease-protected.
     for (
       let index = 0;
-      index < pendingIds.length;
+      index < pending.length;
       index += concurrency
     ) {
+      if (!budget.canStartRequest()) {
+        break;
+      }
+
       await heartbeat();
 
-      const batch = pendingIds.slice(
-        index,
-        index + concurrency,
-      );
+      const items =
+        pending.slice(
+          index,
+          index + concurrency,
+        );
 
-      const results = await Promise.allSettled(
-        batch.map(
-          async (
-            id,
-          ): Promise<MessageFetchResult> => {
-            try {
-              if (
-                discovery.mode === "INCREMENTAL"
-              ) {
-                const metadata =
-                  await getGmailMessageMetadata(
-                    gmail,
-                    id,
-                  );
+      const requests: typeof pending = [];
 
-                if (
-                  !isPotentialJobEmail(metadata)
-                ) {
-                  return {
-                    type: "IGNORED",
-                  };
-                }
-              }
+      for (const item of items) {
+        if (!budget.canStartRequest()) {
+          break;
+        }
 
-              const { data } =
-                await gmail.users.messages.get({
-                  userId: "me",
-                  id,
-                  format: "full",
-                });
+        const queueInput = {
+          lease,
+          batchId: batch.id,
+          itemId: item.id,
+        };
 
-              if (
-                isExcludedGmailMessage(data)
-              ) {
-                return {
-                  type: "IGNORED",
-                };
-              }
+        if (
+          existingIds.has(
+            item.providerMessageId,
+          )
+        ) {
+          await markSyncQueueItemTerminal({
+            ...queueInput,
+            status: "PROCESSED",
+          });
 
-              return {
-                type: "MESSAGE",
-                message: parseGmailMessage(data),
-              };
-            } catch (error) {
-              if (
-                getGmailErrorStatus(error) === 404
-              ) {
-                return {
-                  type: "IGNORED",
-                };
-              }
+          summary.duplicates++;
 
-              throw error;
-            }
-          },
-        ),
-      );
+          continue;
+        }
 
-      for (const result of results) {
+        await recordSyncQueueAttempt(
+          queueInput,
+        );
+
+        requests.push(item);
+      }
+
+      if (!budget.canStartRequest()) {
+        break;
+      }
+
+      const results =
+        await Promise.allSettled(
+          requests.map((item) =>
+            inspectDurableGmailMessage({
+              gmail,
+
+              messageId:
+                item.providerMessageId,
+
+              budget,
+            }),
+          ),
+        );
+
+      // Persist metadata outcomes sequentially
+      // to avoid unnecessary row-lock contention.
+      for (
+        let resultIndex = 0;
+        resultIndex < results.length;
+        resultIndex++
+      ) {
+        const result =
+          results[resultIndex];
+
+        const item =
+          requests[resultIndex];
+
+        const queueInput = {
+          lease,
+          batchId: batch.id,
+          itemId: item.id,
+        };
+
         if (result.status === "rejected") {
           const error =
             normalizeGmailSyncError(
               result.reason,
             );
 
-          if (
-            error.code ===
-              "AUTHORIZATION_FAILED" ||
-            error.code ===
-              "GMAIL_RATE_LIMITED"
-          ) {
+          if (isFatalSyncError(error)) {
             throw error;
           }
+
+          await recordSyncQueueItemFailure({
+            ...queueInput,
+            errorCode: error.code,
+          });
 
           summary.failed++;
 
@@ -255,56 +338,168 @@ export async function runGmailSync(
         if (
           result.value.type === "IGNORED"
         ) {
+          await markSyncQueueItemTerminal({
+            ...queueInput,
+            status: "IGNORED",
+          });
+
           summary.ignored++;
 
           continue;
         }
 
-        messages.push(
-          result.value.message,
-        );
+        await markSyncQueueItemReady({
+          ...queueInput,
+
+          receivedAt:
+            result.value.receivedAt,
+        });
+      }
+
+      // Retry failed metadata in a later
+      // execution instead of hammering Gmail.
+      if (summary.failed > 0) {
+        break;
       }
     }
 
-    if (summary.failed > 0) {
-      return await completeGmailSync({
-        lease,
-        summary,
-        mode: discovery.mode,
+    // This repository method returns no ready
+    // items until every pending metadata record
+    // has been resolved.
+    const ready =
+      summary.failed === 0 &&
+      budget.canStartRequest()
+        ? await listReadySyncQueueItems({
+            lease,
+            batchId: batch.id,
 
-        errorCode:
-          "GMAIL_REQUEST_FAILED",
+            limit:
+              GMAIL_EXECUTION_CONFIG.maxProcessedMessagesPerRun,
+          })
+        : [];
 
-        errorMessage:
-          "One or more messages could not be retrieved. Synchronization will retry.",
-      });
-    }
+    // Application events must be processed
+    // sequentially in chronological order.
+    for (const item of ready) {
+      if (!budget.canStartRequest()) {
+        break;
+      }
 
-    messages.sort(
-      (a, b) =>
-        a.receivedAt.getTime() -
-          b.receivedAt.getTime() ||
-        a.id.localeCompare(b.id),
-    );
-
-    const processingLimit =
-      GMAIL_SYNC_CONFIG.maxMessagesPerSync;
-
-    const processingBatch =
-      messages.slice(0, processingLimit);
-
-    summary.hasMore =
-      messages.length > processingLimit;
-
-    for (const message of processingBatch) {
       await heartbeat();
 
+      const queueInput = {
+        lease,
+        batchId: batch.id,
+        itemId: item.id,
+      };
+
       try {
-        const result = await processEmail({
-          userId,
-          integrationId,
-          message,
-          lease,
+        await recordSyncQueueAttempt(
+          queueInput,
+        );
+
+        // A previous execution may have
+        // committed the email before crashing
+        // while updating the queue.
+        const existing =
+          await prisma.emailMessage.findFirst({
+            where: {
+              userId,
+              integrationId,
+
+              providerMessageId:
+                item.providerMessageId,
+
+              processingStatus: {
+                in: [
+                  "PROCESSED",
+                  "NEEDS_REVIEW",
+                  "IGNORED",
+                ],
+              },
+            },
+
+            select: {
+              id: true,
+            },
+          });
+
+        if (existing) {
+          await markSyncQueueItemTerminal({
+            ...queueInput,
+            status: "PROCESSED",
+          });
+
+          summary.duplicates++;
+
+          continue;
+        }
+
+        if (!budget.canStartRequest()) {
+          break;
+        }
+
+        const retrieved =
+          await retrieveDurableGmailMessage({
+            gmail,
+
+            messageId:
+              item.providerMessageId,
+
+            budget,
+          });
+
+        if (
+          retrieved.type === "IGNORED"
+        ) {
+          await markSyncQueueItemTerminal({
+            ...queueInput,
+            status: "IGNORED",
+          });
+
+          summary.ignored++;
+
+          continue;
+        }
+
+        const message =
+          parseGmailMessage(
+            retrieved.message,
+          );
+
+        // The timestamp used by the processor
+        // must match our durable ordering.
+        if (
+          !item.receivedAt ||
+          message.receivedAt.getTime() !==
+            item.receivedAt.getTime()
+        ) {
+          throw new GmailSyncError(
+            "MESSAGE_PROCESSING_FAILED",
+            "Message timestamp differs from its synchronization checkpoint.",
+            true,
+          );
+        }
+
+        if (!budget.canContinue()) {
+          break;
+        }
+
+        await heartbeat();
+
+        const result =
+          await processEmail({
+            userId,
+            integrationId,
+            message,
+            lease,
+          });
+
+        // Verify the email is durably committed
+        // before marking its queue item complete.
+        await markSyncQueueItemTerminal({
+          ...queueInput,
+          status: "PROCESSED",
         });
 
         switch (result) {
@@ -329,57 +524,89 @@ export async function runGmailSync(
             break;
         }
       } catch (error) {
+        const normalized =
+          normalizeGmailSyncError(
+            error,
+          );
+
         if (
-          error instanceof GmailSyncError &&
-          (
-            error.code === "LEASE_LOST" ||
-            error.code === "SYNC_IN_PROGRESS" ||
-            error.code === "INTEGRATION_INACTIVE" ||
-            error.code === "INTEGRATION_NOT_FOUND"
+          isFatalSyncError(
+            normalized,
           )
         ) {
-          throw error;
+          throw normalized;
         }
+
+        await recordSyncQueueItemFailure({
+          ...queueInput,
+
+          errorCode:
+            normalized.code,
+        });
 
         summary.failed++;
 
-        console.error(
-          "Email processing failed:",
-          error instanceof Error
-            ? error.name
-            : "Unknown error",
-        );
-
+        // Do not process newer messages
+        // ahead of a failed older message.
         break;
       }
     }
 
     await heartbeat();
 
+    const completion =
+      await getSyncBatchCompletion(
+        lease,
+        batch.id,
+      );
+
+    summary.hasMore =
+      !completion.complete;
+
     return await completeGmailSync({
       lease,
       summary,
-      mode: discovery.mode,
+
+      mode: completion.mode,
+
+      batchId:
+        completion.batchId,
 
       endHistoryId:
-        summary.failed === 0 &&
-        !summary.hasMore
-          ? discovery.endHistoryId
+        completion.complete &&
+        summary.failed === 0
+          ? completion.endHistoryId
           : undefined,
+
+      ...(summary.failed > 0
+        ? {
+            errorCode:
+              "MESSAGE_PROCESSING_FAILED",
+
+            errorMessage:
+              "One or more messages could not be processed. Synchronization will retry.",
+          }
+        : {}),
     });
   } catch (error) {
     const normalized =
-      normalizeGmailSyncError(error);
+      normalizeGmailSyncError(
+        error,
+      );
 
     try {
       await failGmailSync({
         lease,
-        errorCode: normalized.code,
-        errorMessage: normalized.message,
+
+        errorCode:
+          normalized.code,
+
+        errorMessage:
+          normalized.message,
       });
     } catch (finalizationError) {
       console.error(
-        "Unable to finalize Gmail sync:",
+        "Gmail synchronization finalization failed:",
         finalizationError instanceof Error
           ? finalizationError.name
           : "Unknown error",

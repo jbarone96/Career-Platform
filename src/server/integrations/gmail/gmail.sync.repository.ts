@@ -5,13 +5,17 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@/server/db/client";
 
 import type {
+  Prisma,
   EmailSyncMode,
   EmailSyncRunStatus,
 } from "@/generated/prisma/client";
 
 import { GMAIL_SYNC_CONFIG } from "./gmail.constants";
 
-import { GmailSyncError } from "./gmail.sync.errors";
+import {
+  GmailSyncError,
+  isValidSyncHistoryId,
+} from "./gmail.sync.errors";
 
 import type {
   AcquireGmailSyncLeaseInput,
@@ -20,6 +24,20 @@ import type {
   GmailSyncLease,
   GmailSyncResult,
 } from "./gmail.sync.types";
+
+const ACTIVE_BATCH_KEY = "ACTIVE";
+
+const TRANSACTION_OPTIONS = {
+  maxWait: 5000,
+  timeout: 15000,
+};
+
+type Transaction = Prisma.TransactionClient;
+
+interface CompleteDurableGmailSyncInput
+  extends CompleteGmailSyncInput {
+  batchId?: string;
+}
 
 function addMinutes(
   date: Date,
@@ -43,6 +61,210 @@ function calculateRetryDelay(
   );
 }
 
+function activeLeaseWhere(
+  lease: GmailSyncLease,
+  now = new Date(),
+) {
+  return {
+    id: lease.integrationId,
+    userId: lease.userId,
+    provider: "GMAIL" as const,
+    status: "ACTIVE" as const,
+
+    syncLeaseId: lease.leaseId,
+
+    syncLeaseExpiresAt: {
+      gt: now,
+    },
+  };
+}
+
+function ownedLeaseWhere(
+  lease: GmailSyncLease,
+  now = new Date(),
+) {
+  return {
+    ...activeLeaseWhere(lease, now),
+
+    ...(lease.trigger !== "MANUAL"
+      ? { autoSyncEnabled: true }
+      : {}),
+  };
+}
+
+function leaseLost(
+  message = "The synchronization lease is no longer valid.",
+) {
+  return new GmailSyncError(
+    "LEASE_LOST",
+    message,
+    true,
+  );
+}
+
+function checkpointError(
+  message: string,
+) {
+  return new GmailSyncError(
+    "SYNC_FAILED",
+    message,
+    true,
+  );
+}
+
+function cursorError(
+  message: string,
+) {
+  return new GmailSyncError(
+    "INVALID_HISTORY_CURSOR",
+    message,
+    true,
+  );
+}
+
+async function lockIntegration(
+  tx: Transaction,
+  userId: string,
+  integrationId: string,
+) {
+  await tx.$queryRaw`
+    SELECT "id"
+    FROM "email_integrations"
+    WHERE "id" = ${integrationId}
+      AND "userId" = ${userId}
+    FOR UPDATE
+  `;
+}
+
+async function findActiveBatch(
+  tx: Transaction,
+  userId: string,
+  integrationId: string,
+) {
+  return tx.emailSyncBatch.findFirst({
+    where: {
+      userId,
+      integrationId,
+
+      activeKey: ACTIVE_BATCH_KEY,
+
+      status: {
+        in: [
+          "DISCOVERING",
+          "PROCESSING",
+        ],
+      },
+    },
+  });
+}
+
+/**
+ * Validate durable batch completion inside
+ * the same transaction that advances the
+ * integration's Gmail history cursor.
+ *
+ * The integration row must already be locked.
+ */
+async function validateBatchCompletion(
+  tx: Transaction,
+  input: CompleteDurableGmailSyncInput,
+  successful: boolean,
+) {
+  const {
+    lease,
+    batchId,
+    mode,
+    endHistoryId,
+  } = input;
+
+  const batch = await findActiveBatch(
+    tx,
+    lease.userId,
+    lease.integrationId,
+  );
+
+  if (!batch) {
+    if (batchId) {
+      throw checkpointError(
+        "The synchronization batch is no longer active.",
+      );
+    }
+
+    // Backward compatibility for the existing
+    // synchronization engine and integration tests.
+    return null;
+  }
+
+  if (!batchId || batch.id !== batchId) {
+    throw checkpointError(
+      "Synchronization must finalize its active durable batch.",
+    );
+  }
+
+  if (batch.mode !== mode) {
+    throw checkpointError(
+      "Synchronization mode does not match the active batch.",
+    );
+  }
+
+  // Partial executions preserve the entire batch
+  // and do not advance the integration cursor.
+  if (!successful) {
+    return batch;
+  }
+
+  if (
+    batch.status !== "PROCESSING" ||
+    batch.discoveryCompletedAt === null ||
+    batch.nextPageToken !== null
+  ) {
+    throw checkpointError(
+      "Synchronization discovery is incomplete.",
+    );
+  }
+
+  if (
+    !isValidSyncHistoryId(
+      batch.endHistoryId,
+    )
+  ) {
+    throw cursorError(
+      "The synchronization batch has no valid ending cursor.",
+    );
+  }
+
+  if (
+    endHistoryId !== batch.endHistoryId
+  ) {
+    throw cursorError(
+      "The ending cursor does not match the durable synchronization batch.",
+    );
+  }
+
+  const unfinished =
+    await tx.emailSyncQueueItem.count({
+      where: {
+        userId: lease.userId,
+        batchId: batch.id,
+
+        status: {
+          in: [
+            "PENDING",
+            "READY",
+          ],
+        },
+      },
+    });
+
+  if (unfinished > 0) {
+    throw checkpointError(
+      "Synchronization cannot complete while queue items remain unfinished.",
+    );
+  }
+
+  return batch;
+}
+
 export async function acquireGmailSyncLease({
   userId,
   integrationId,
@@ -51,12 +273,17 @@ export async function acquireGmailSyncLease({
 }: AcquireGmailSyncLeaseInput): Promise<GmailSyncLease> {
   return prisma.$transaction(
     async (tx) => {
-      // Serialize lease acquisition for this integration.
       await tx.$queryRaw`
         SELECT pg_advisory_xact_lock(
           hashtext(${`gmail-sync:${integrationId}`})
         )::text
       `;
+
+      await lockIntegration(
+        tx,
+        userId,
+        integrationId,
+      );
 
       const now = new Date();
 
@@ -83,8 +310,11 @@ export async function acquireGmailSyncLease({
         );
       }
 
+      const automatic =
+        trigger !== "MANUAL";
+
       if (
-        trigger !== "MANUAL" &&
+        automatic &&
         !integration.autoSyncEnabled
       ) {
         throw new GmailSyncError(
@@ -106,6 +336,24 @@ export async function acquireGmailSyncLease({
         );
       }
 
+      if (
+        automatic &&
+        integration.nextSyncAt &&
+        integration.nextSyncAt > now
+      ) {
+        throw new GmailSyncError(
+          "SYNC_NOT_DUE",
+          "Gmail synchronization is not due yet.",
+        );
+      }
+
+      const activeBatch =
+        await findActiveBatch(
+          tx,
+          userId,
+          integrationId,
+        );
+
       const leaseId = randomUUID();
 
       const expiresAt = new Date(
@@ -113,12 +361,21 @@ export async function acquireGmailSyncLease({
           GMAIL_SYNC_CONFIG.leaseDurationMs,
       );
 
+      // Existing durable work takes precedence
+      // over requests to start a new full sync.
       const mode: EmailSyncMode =
-        forceFull
-          ? "FULL"
-          : integration.historyId
-            ? "INCREMENTAL"
-            : "FULL";
+        activeBatch?.mode ??
+        (
+          forceFull
+            ? "FULL"
+            : isValidSyncHistoryId(
+                integration.historyId,
+              )
+              ? "INCREMENTAL"
+              : integration.historyId
+                ? "RECOVERY"
+                : "FULL"
+        );
 
       const acquired =
         await tx.emailIntegration.updateMany({
@@ -128,20 +385,40 @@ export async function acquireGmailSyncLease({
             provider: "GMAIL",
             status: "ACTIVE",
 
-            ...(trigger !== "MANUAL"
+            ...(automatic
               ? { autoSyncEnabled: true }
               : {}),
 
-            OR: [
-              { syncLeaseId: null },
-              { syncLeaseExpiresAt: null },
+            AND: [
               {
-                syncLeaseExpiresAt: {
-                  lte: now,
-                },
+                OR: [
+                  { syncLeaseId: null },
+                  { syncLeaseExpiresAt: null },
+                  {
+                    syncLeaseExpiresAt: {
+                      lte: now,
+                    },
+                  },
+                ],
               },
+
+              ...(automatic
+                ? [
+                    {
+                      OR: [
+                        { nextSyncAt: null },
+                        {
+                          nextSyncAt: {
+                            lte: now,
+                          },
+                        },
+                      ],
+                    },
+                  ]
+                : []),
             ],
           },
+
           data: {
             syncLeaseId: leaseId,
             syncLeaseExpiresAt: expiresAt,
@@ -156,13 +433,15 @@ export async function acquireGmailSyncLease({
         );
       }
 
-      // Close abandoned runs from expired leases.
+      // Close abandoned synchronization runs.
+      // Their durable batches remain resumable.
       await tx.emailSyncRun.updateMany({
         where: {
           userId,
           integrationId,
           status: "RUNNING",
         },
+
         data: {
           status: "FAILED",
           completedAt: now,
@@ -181,7 +460,11 @@ export async function acquireGmailSyncLease({
           status: "RUNNING",
           leaseId,
           startedAt: now,
-          startHistoryId: integration.historyId,
+
+          startHistoryId:
+            activeBatch
+              ? activeBatch.startHistoryId
+              : integration.historyId,
         },
       });
 
@@ -196,54 +479,50 @@ export async function acquireGmailSyncLease({
         expiresAt,
       };
     },
-    {
-      timeout: 15000,
-    },
+
+    TRANSACTION_OPTIONS,
   );
 }
 
 export async function renewGmailSyncLease(
   lease: GmailSyncLease,
 ): Promise<Date> {
-  const now = new Date();
+  return prisma.$transaction(
+    async (tx) => {
+      await lockIntegration(
+        tx,
+        lease.userId,
+        lease.integrationId,
+      );
 
-  const expiresAt = new Date(
-    now.getTime() +
-      GMAIL_SYNC_CONFIG.leaseDurationMs,
+      const now = new Date();
+
+      const expiresAt = new Date(
+        now.getTime() +
+          GMAIL_SYNC_CONFIG.leaseDurationMs,
+      );
+
+      const result =
+        await tx.emailIntegration.updateMany({
+          where: ownedLeaseWhere(
+            lease,
+            now,
+          ),
+
+          data: {
+            syncLeaseExpiresAt: expiresAt,
+          },
+        });
+
+      if (result.count !== 1) {
+        throw leaseLost();
+      }
+
+      return expiresAt;
+    },
+
+    TRANSACTION_OPTIONS,
   );
-
-  const result =
-    await prisma.emailIntegration.updateMany({
-      where: {
-        id: lease.integrationId,
-        userId: lease.userId,
-        provider: "GMAIL",
-        status: "ACTIVE",
-
-        syncLeaseId: lease.leaseId,
-
-        syncLeaseExpiresAt: {
-          gt: now,
-        },
-
-        ...(lease.trigger !== "MANUAL"
-          ? { autoSyncEnabled: true }
-          : {}),
-      },
-      data: {
-        syncLeaseExpiresAt: expiresAt,
-      },
-    });
-
-  if (result.count !== 1) {
-    throw new GmailSyncError(
-      "LEASE_LOST",
-      "The synchronization lease is no longer valid.",
-      true,
-    );
-  }
-
-  return expiresAt;
 }
 
 export async function assertGmailSyncLease(
@@ -251,49 +530,29 @@ export async function assertGmailSyncLease(
 ): Promise<void> {
   const integration =
     await prisma.emailIntegration.findFirst({
-      where: {
-        id: lease.integrationId,
-        userId: lease.userId,
-        provider: "GMAIL",
-        status: "ACTIVE",
+      where: ownedLeaseWhere(lease),
 
-        syncLeaseId: lease.leaseId,
-
-        syncLeaseExpiresAt: {
-          gt: new Date(),
-        },
-
-        ...(lease.trigger !== "MANUAL"
-          ? { autoSyncEnabled: true }
-          : {}),
-      },
       select: {
         id: true,
       },
     });
 
   if (!integration) {
-    throw new GmailSyncError(
-      "LEASE_LOST",
-      "The synchronization lease is no longer valid.",
-      true,
-    );
+    throw leaseLost();
   }
 }
 
-export async function completeGmailSync({
-  lease,
-  summary,
-  mode,
-  endHistoryId,
-  errorCode,
-  errorMessage,
-}: CompleteGmailSyncInput): Promise<GmailSyncResult> {
-  const completedAt = new Date();
-
-  const durationMs =
-    completedAt.getTime() -
-    lease.startedAt.getTime();
+export async function completeGmailSync(
+  input: CompleteDurableGmailSyncInput,
+): Promise<GmailSyncResult> {
+  const {
+    lease,
+    summary,
+    mode,
+    endHistoryId,
+    errorCode,
+    errorMessage,
+  } = input;
 
   const successful =
     summary.failed === 0 &&
@@ -306,31 +565,70 @@ export async function completeGmailSync({
 
   return prisma.$transaction(
     async (tx) => {
+      await lockIntegration(
+        tx,
+        lease.userId,
+        lease.integrationId,
+      );
+
+      const completedAt = new Date();
+
+      const durationMs = Math.max(
+        0,
+        completedAt.getTime() -
+          lease.startedAt.getTime(),
+      );
+
       const integration =
         await tx.emailIntegration.findFirst({
-          where: {
-            id: lease.integrationId,
-            userId: lease.userId,
-            provider: "GMAIL",
-            status: "ACTIVE",
+          where: ownedLeaseWhere(
+            lease,
+            completedAt,
+          ),
 
-            syncLeaseId: lease.leaseId,
-
-            syncLeaseExpiresAt: {
-              gt: new Date(),
-            },
-          },
           select: {
+            historyId: true,
             consecutiveSyncFailures: true,
           },
         });
 
       if (!integration) {
-        throw new GmailSyncError(
-          "LEASE_LOST",
+        throw leaseLost(
           "Cannot finalize an expired synchronization.",
-          true,
         );
+      }
+
+      // Validate the durable batch while the
+      // integration row remains locked.
+      const batch =
+        await validateBatchCompletion(
+          tx,
+          input,
+          successful,
+        );
+
+      if (successful) {
+        if (
+          !isValidSyncHistoryId(
+            endHistoryId,
+          )
+        ) {
+          throw cursorError(
+            "Synchronization cannot complete without a valid history cursor.",
+          );
+        }
+
+        if (
+          isValidSyncHistoryId(
+            integration.historyId,
+          ) &&
+          BigInt(endHistoryId) <
+            BigInt(integration.historyId)
+        ) {
+          throw cursorError(
+            "Synchronization cannot move the history cursor backwards.",
+          );
+        }
       }
 
       const consecutiveSyncFailures =
@@ -362,24 +660,68 @@ export async function completeGmailSync({
               : null
         );
 
-      const updated =
-        await tx.emailIntegration.updateMany({
-          where: {
-            id: lease.integrationId,
-            userId: lease.userId,
-            provider: "GMAIL",
-            status: "ACTIVE",
+      const finalErrorCode =
+        errorCode ??
+        (
+          summary.failed > 0
+            ? "MESSAGE_PROCESSING_FAILED"
+            : null
+        );
 
-            syncLeaseId: lease.leaseId,
+      // Complete the durable batch before
+      // releasing the integration lease.
+      //
+      // All changes remain uncommitted until
+      // the entire transaction succeeds.
+      if (batch && successful) {
+        const completedBatch =
+          await tx.emailSyncBatch.updateMany({
+            where: {
+              id: batch.id,
+              userId: lease.userId,
 
-            syncLeaseExpiresAt: {
-              gt: new Date(),
+              integrationId:
+                lease.integrationId,
+
+              activeKey: ACTIVE_BATCH_KEY,
+              status: "PROCESSING",
+
+              endHistoryId:
+                endHistoryId ?? null,
+
+              nextPageToken: null,
+
+              discoveryCompletedAt: {
+                not: null,
+              },
             },
 
-            ...(lease.trigger !== "MANUAL"
-              ? { autoSyncEnabled: true }
-              : {}),
-          },
+            data: {
+              status: "COMPLETED",
+
+              // PostgreSQL permits multiple null
+              // values in this unique constraint.
+              // Clearing the key allows a new batch.
+              activeKey: null,
+
+              completedAt,
+
+              lastErrorCode: null,
+              lastError: null,
+            },
+          });
+
+        if (completedBatch.count !== 1) {
+          throw checkpointError(
+            "The synchronization batch changed before completion.",
+          );
+        }
+      }
+
+      const updated =
+        await tx.emailIntegration.updateMany({
+          where: ownedLeaseWhere(lease),
+
           data: {
             syncLeaseId: null,
             syncLeaseExpiresAt: null,
@@ -391,10 +733,7 @@ export async function completeGmailSync({
             ...(successful
               ? {
                   lastSyncedAt: completedAt,
-
-                  ...(endHistoryId
-                    ? { historyId: endHistoryId }
-                    : {}),
+                  historyId: endHistoryId,
 
                   syncPageToken: null,
                   syncWindowStartAt: null,
@@ -406,10 +745,8 @@ export async function completeGmailSync({
         });
 
       if (updated.count !== 1) {
-        throw new GmailSyncError(
-          "LEASE_LOST",
+        throw leaseLost(
           "Synchronization ownership changed.",
-          true,
         );
       }
 
@@ -422,6 +759,7 @@ export async function completeGmailSync({
             leaseId: lease.leaseId,
             status: "RUNNING",
           },
+
           data: {
             mode,
             status,
@@ -449,23 +787,14 @@ export async function completeGmailSync({
             failed: summary.failed,
             hasMore: summary.hasMore,
 
-            errorCode:
-              errorCode ??
-              (
-                summary.failed > 0
-                  ? "MESSAGE_PROCESSING_FAILED"
-                  : null
-              ),
-
+            errorCode: finalErrorCode,
             errorMessage: lastError,
           },
         });
 
       if (run.count !== 1) {
-        throw new GmailSyncError(
-          "LEASE_LOST",
+        throw leaseLost(
           "Synchronization run is no longer active.",
-          true,
         );
       }
 
@@ -474,16 +803,18 @@ export async function completeGmailSync({
         runId: lease.runId,
         mode,
         status,
+
         startedAt:
           lease.startedAt.toISOString(),
+
         completedAt:
           completedAt.toISOString(),
+
         durationMs,
       };
     },
-    {
-      timeout: 15000,
-    },
+
+    TRANSACTION_OPTIONS,
   );
 }
 
@@ -492,26 +823,29 @@ export async function failGmailSync({
   errorCode,
   errorMessage,
 }: FailGmailSyncInput): Promise<void> {
-  const completedAt = new Date();
-
-  const durationMs =
-    completedAt.getTime() -
-    lease.startedAt.getTime();
-
   await prisma.$transaction(
     async (tx) => {
+      await lockIntegration(
+        tx,
+        lease.userId,
+        lease.integrationId,
+      );
+
+      const completedAt = new Date();
+
+      const durationMs = Math.max(
+        0,
+        completedAt.getTime() -
+          lease.startedAt.getTime(),
+      );
+
       const integration =
         await tx.emailIntegration.findFirst({
-          where: {
-            id: lease.integrationId,
-            userId: lease.userId,
-            provider: "GMAIL",
-            status: "ACTIVE",
-            syncLeaseId: lease.leaseId,
-            syncLeaseExpiresAt: {
-              gt: new Date(),
-            },
-          },
+          where: activeLeaseWhere(
+            lease,
+            completedAt,
+          ),
+
           select: {
             consecutiveSyncFailures: true,
           },
@@ -521,24 +855,22 @@ export async function failGmailSync({
         const consecutiveSyncFailures =
           integration.consecutiveSyncFailures + 1;
 
-        const nextSyncAt = addMinutes(
-          completedAt,
-          calculateRetryDelay(
-            consecutiveSyncFailures,
-          ),
-        );
+        const authorizationFailed =
+          errorCode === "AUTHORIZATION_FAILED";
+
+        const nextSyncAt =
+          authorizationFailed
+            ? null
+            : addMinutes(
+                completedAt,
+                calculateRetryDelay(
+                  consecutiveSyncFailures,
+                ),
+              );
 
         await tx.emailIntegration.updateMany({
-          where: {
-            id: lease.integrationId,
-            userId: lease.userId,
-            provider: "GMAIL",
-            status: "ACTIVE",
-            syncLeaseId: lease.leaseId,
-            syncLeaseExpiresAt: {
-              gt: new Date(),
-            },
-          },
+          where: activeLeaseWhere(lease),
+
           data: {
             syncLeaseId: null,
             syncLeaseExpiresAt: null,
@@ -547,12 +879,21 @@ export async function failGmailSync({
             nextSyncAt,
 
             lastError: errorMessage,
+
+            ...(authorizationFailed
+              ? {
+                  autoSyncEnabled: false,
+                }
+              : {}),
           },
         });
       }
 
-      // A stale worker may close its own run,
-      // but must never release another worker's lease.
+      // Failed executions intentionally preserve
+      // their active batches and queue items.
+      //
+      // A stale worker can close its own run,
+      // but cannot release another worker's lease.
       await tx.emailSyncRun.updateMany({
         where: {
           id: lease.runId,
@@ -561,6 +902,7 @@ export async function failGmailSync({
           leaseId: lease.leaseId,
           status: "RUNNING",
         },
+
         data: {
           status: "FAILED",
           completedAt,
@@ -570,8 +912,7 @@ export async function failGmailSync({
         },
       });
     },
-    {
-      timeout: 15000,
-    },
+
+    TRANSACTION_OPTIONS,
   );
 }

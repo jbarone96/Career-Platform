@@ -185,6 +185,20 @@ enum EmailSyncRunStatus {
   SKIPPED
 }
 
+enum EmailSyncBatchStatus {
+  DISCOVERING
+  PROCESSING
+  COMPLETED
+  CANCELLED
+}
+
+enum EmailSyncQueueStatus {
+  PENDING
+  READY
+  PROCESSED
+  IGNORED
+}
+
 enum GoalType {
   APPLICATIONS
   RESPONSES
@@ -276,6 +290,8 @@ model User {
   emailClassifications EmailClassification[]
   emailReviewItems     EmailReviewItem[]
   emailSyncRuns        EmailSyncRun[]
+  emailSyncBatches     EmailSyncBatch[]
+  emailSyncQueueItems  EmailSyncQueueItem[]
   goals                Goal[]
   analyticsSnapshots   AnalyticsSnapshot[]
   notifications        Notification[]
@@ -690,8 +706,9 @@ model EmailIntegration {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  messages EmailMessage[]
-  syncRuns EmailSyncRun[]
+  messages    EmailMessage[]
+  syncRuns    EmailSyncRun[]
+  syncBatches EmailSyncBatch[]
 
   @@unique([userId, id])
   @@unique([userId, provider, providerAccountId])
@@ -756,6 +773,83 @@ model EmailSyncRun {
 // ==================================================
 // EMAIL MESSAGES
 // ==================================================
+
+model EmailSyncBatch {
+  id            String @id @default(cuid())
+  userId        String
+  integrationId String
+
+  mode   EmailSyncMode
+  status EmailSyncBatchStatus @default(DISCOVERING)
+
+  // Non-null while this batch is active.
+  // The unique constraint prevents multiple active batches.
+  activeKey String?
+
+  // Fixed discovery boundaries.
+  windowStartAt DateTime?
+  windowEndAt   DateTime?
+
+  // Gmail synchronization checkpoints.
+  startHistoryId String?
+  endHistoryId   String?
+  nextPageToken  String? @db.Text
+
+  discoveryCompletedAt DateTime?
+  completedAt          DateTime?
+
+  // Recovery and diagnostics.
+  discoveryPages Int     @default(0)
+  lastErrorCode  String?
+  lastError      String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  integration EmailIntegration @relation(fields: [userId, integrationId], references: [userId, id], onDelete: Cascade)
+
+  queueItems EmailSyncQueueItem[]
+
+  @@unique([userId, id])
+  @@unique([userId, integrationId, activeKey])
+  @@index([userId, integrationId, status])
+  @@index([status, updatedAt])
+  @@map("email_sync_batches")
+}
+
+model EmailSyncQueueItem {
+  id      String @id @default(cuid())
+  userId  String
+  batchId String
+
+  providerMessageId String
+
+  status EmailSyncQueueStatus @default(PENDING)
+
+  // Populated during metadata retrieval.
+  receivedAt DateTime?
+
+  attemptCount  Int       @default(0)
+  lastAttemptAt DateTime?
+  processedAt   DateTime?
+
+  lastErrorCode String?
+  lastError     String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  batch EmailSyncBatch @relation(fields: [userId, batchId], references: [userId, id], onDelete: Cascade)
+
+  @@unique([batchId, providerMessageId])
+  @@index([userId, batchId, status])
+  @@index([batchId, status, receivedAt])
+  @@map("email_sync_queue_items")
+}
 
 model EmailMessage {
   id            String  @id @default(cuid())
