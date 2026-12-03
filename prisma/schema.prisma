@@ -164,6 +164,27 @@ enum ReviewStatus {
   DISMISSED
 }
 
+enum EmailSyncTrigger {
+  MANUAL
+  SCHEDULED
+  RETRY
+  WEBHOOK
+}
+
+enum EmailSyncMode {
+  FULL
+  INCREMENTAL
+  RECOVERY
+}
+
+enum EmailSyncRunStatus {
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+  SKIPPED
+}
+
 enum GoalType {
   APPLICATIONS
   RESPONSES
@@ -254,6 +275,7 @@ model User {
   emailMessages        EmailMessage[]
   emailClassifications EmailClassification[]
   emailReviewItems     EmailReviewItem[]
+  emailSyncRuns        EmailSyncRun[]
   goals                Goal[]
   analyticsSnapshots   AnalyticsSnapshot[]
   notifications        Notification[]
@@ -646,17 +668,89 @@ model EmailIntegration {
   lastSyncedAt DateTime?
   lastError    String?   @db.Text
 
+  // Background synchronization
+  autoSyncEnabled Boolean @default(true)
+
+  lastSyncAttemptAt DateTime?
+  nextSyncAt        DateTime?
+
+  consecutiveSyncFailures Int @default(0)
+
+  // Synchronization lease
+  syncLeaseId        String?
+  syncLeaseExpiresAt DateTime?
+
+  // Resumable synchronization window
+  syncWindowStartAt  DateTime?
+  syncWindowEndAt    DateTime?
+  syncStartHistoryId String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   messages EmailMessage[]
+  syncRuns EmailSyncRun[]
 
   @@unique([userId, id])
   @@unique([userId, provider, providerAccountId])
   @@index([userId, status])
+  @@index([provider, status, autoSyncEnabled, nextSyncAt])
+  @@index([syncLeaseExpiresAt])
   @@map("email_integrations")
+}
+
+// ==================================================
+// EMAIL SYNCHRONIZATION HISTORY
+// ==================================================
+
+model EmailSyncRun {
+  id            String @id @default(cuid())
+  userId        String
+  integrationId String
+
+  trigger EmailSyncTrigger
+  mode    EmailSyncMode
+  status  EmailSyncRunStatus @default(RUNNING)
+
+  leaseId String?
+
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  durationMs  Int?
+
+  // Synchronization cursors
+  startHistoryId String?
+  endHistoryId   String?
+
+  // Execution statistics
+  matchedMessages     Int @default(0)
+  createdApplications Int @default(0)
+  matchedApplications Int @default(0)
+  needsReview         Int @default(0)
+  ignored             Int @default(0)
+  duplicates          Int @default(0)
+  failed              Int @default(0)
+
+  hasMore Boolean @default(false)
+
+  errorCode    String?
+  errorMessage String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  integration EmailIntegration @relation(fields: [userId, integrationId], references: [userId, id], onDelete: Cascade)
+
+  @@unique([userId, id])
+  @@index([userId, startedAt])
+  @@index([userId, integrationId, startedAt])
+  @@index([integrationId, status])
+  @@index([status, startedAt])
+  @@map("email_sync_runs")
 }
 
 // ==================================================

@@ -8,6 +8,12 @@ import type { ApplicationStatus } from
 import type { ParsedGmailMessage } from
   "@/server/integrations/gmail/gmail.types";
 
+import type { GmailSyncLease } from
+  "@/server/integrations/gmail/gmail.sync.types";
+
+import { GmailSyncError } from
+  "@/server/integrations/gmail/gmail.sync.errors";
+
 import { GMAIL_SYNC_CONFIG } from
   "@/server/integrations/gmail/gmail.constants";
 
@@ -32,6 +38,7 @@ interface ProcessEmailInput {
   userId: string;
   integrationId: string;
   message: ParsedGmailMessage;
+  lease?: GmailSyncLease;
 }
 
 export type EmailProcessingResult =
@@ -62,7 +69,21 @@ export async function processEmail({
   userId,
   integrationId,
   message,
+  lease,
 }: ProcessEmailInput): Promise<EmailProcessingResult> {
+  if (
+    lease &&
+    (
+      lease.userId !== userId ||
+      lease.integrationId !== integrationId
+    )
+  ) {
+    throw new GmailSyncError(
+      "LEASE_LOST",
+      "Invalid synchronization ownership.",
+    );
+  }
+
   const sanitized = sanitizeEmail(message);
 
   const classification =
@@ -94,11 +115,35 @@ export async function processEmail({
 
   return prisma.$transaction(
     async (tx) => {
+      // Serialize application mutations for this user.
       await tx.$queryRaw`
         SELECT pg_advisory_xact_lock(
           hashtext(${userId})
         )::text
       `;
+
+      // Hold the integration row lock until this
+      // transaction commits or rolls back.
+      //
+      // Lease acquisition, account reconnection,
+      // and disconnection cannot replace ownership
+      // while this transaction is processing.
+      const lockedRows = await tx.$queryRaw<
+        Array<{ id: string }>
+      >`
+        SELECT "id"
+        FROM "email_integrations"
+        WHERE "id" = ${integrationId}
+          AND "userId" = ${userId}
+        FOR UPDATE
+      `;
+
+      if (lockedRows.length !== 1) {
+        throw new GmailSyncError(
+          "INTEGRATION_NOT_FOUND",
+          "Gmail integration was not found.",
+        );
+      }
 
       const integration =
         await tx.emailIntegration.findFirst({
@@ -110,12 +155,43 @@ export async function processEmail({
           },
           select: {
             id: true,
+            syncLeaseId: true,
+            syncLeaseExpiresAt: true,
+            autoSyncEnabled: true,
           },
         });
 
       if (!integration) {
-        throw new Error(
-          "Invalid Gmail integration",
+        throw new GmailSyncError(
+          "INTEGRATION_INACTIVE",
+          "Invalid Gmail integration.",
+        );
+      }
+
+      if (lease) {
+        const ownsLease =
+          integration.syncLeaseId === lease.leaseId &&
+          integration.syncLeaseExpiresAt !== null &&
+          integration.syncLeaseExpiresAt.getTime() >
+            Date.now();
+
+        if (
+          !ownsLease ||
+          (
+            lease.trigger !== "MANUAL" &&
+            !integration.autoSyncEnabled
+          )
+        ) {
+          throw new GmailSyncError(
+            "LEASE_LOST",
+            "Synchronization ownership changed.",
+            true,
+          );
+        }
+      } else if (integration.syncLeaseId) {
+        throw new GmailSyncError(
+          "SYNC_IN_PROGRESS",
+          "Email processing requires the active synchronization lease.",
         );
       }
 
@@ -238,11 +314,7 @@ export async function processEmail({
         });
       }
 
-      // Ignore unrelated emails.
-
-      if (
-        classification.type === "UNRELATED"
-      ) {
+      if (classification.type === "UNRELATED") {
         await tx.emailMessage.update({
           where: {
             id: emailMessage.id,
@@ -255,9 +327,6 @@ export async function processEmail({
 
         return "IGNORED";
       }
-
-      // Prevent matching or importing applications
-      // when the company and role identities conflict.
 
       if (identityConflict) {
         return queueForReview(
@@ -277,8 +346,6 @@ export async function processEmail({
           "Multiple matching applications",
         );
       }
-
-      // Reconcile an existing application.
 
       if (
         match.type === "EXACT" &&
@@ -432,9 +499,8 @@ export async function processEmail({
         return "MATCHED";
       }
 
-      // Only application confirmations may
-      // automatically create new applications.
-
+      // Only high-confidence confirmations
+      // may automatically create applications.
       if (
         classification.type !==
           "APPLICATION_CONFIRMATION" ||
@@ -461,9 +527,6 @@ export async function processEmail({
           "Unable to normalize application identity",
         );
       }
-
-      // Support existing company records created
-      // using the previous normalization strategy.
 
       const companies =
         await tx.company.findMany({

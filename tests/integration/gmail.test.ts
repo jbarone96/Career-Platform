@@ -1086,9 +1086,9 @@ describe.skipIf(!enabled)(
             integrationId,
             message,
           }),
-        ).rejects.toThrow(
-          "Invalid Gmail integration",
-        );
+        ).rejects.toMatchObject({
+          code: "INTEGRATION_NOT_FOUND",
+        });
 
         const count =
           await prisma.emailMessage.count({

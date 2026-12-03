@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { serve } from "inngest/next";
 
-export async function GET() {
-  return NextResponse.json(
-    { error: "Not implemented" },
-    { status: 501 },
-  );
-}
+import { inngest } from "@/server/jobs/client";
+import { healthCheck } from "@/server/jobs/functions/health-check";
+
+export const { GET, POST, PUT } = serve({
+  client: inngest,
+  functions: [healthCheck],
+});

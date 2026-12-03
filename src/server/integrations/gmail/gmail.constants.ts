@@ -4,10 +4,28 @@ export const GMAIL_SCOPES = [
 
 export const GMAIL_SYNC_CONFIG = {
   initialLookbackDays: 30,
+
   pageSize: 100,
   maxMessagesPerSync: 500,
   concurrency: 5,
+
   classifierVersion: "2.1.1",
+
+  // Background synchronization
+  syncIntervalMinutes: 15,
+
+  // Distributed synchronization lease
+  leaseDurationMs: 5 * 60 * 1000,
+  leaseRenewalIntervalMs: 60 * 1000,
+
+  // Recovery and retries
+  recoveryOverlapMinutes: 60,
+  partialSyncRetryMinutes: 2,
+  initialRetryMinutes: 5,
+  maxRetryMinutes: 360,
+
+  // Gmail History API
+  historyPageSize: 500,
 } as const;
 
 export const GMAIL_ROUTES = {
