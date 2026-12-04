@@ -79,6 +79,9 @@ export const scheduleGmailSync =
                       syncLeaseId: null,
                     },
                     {
+                      syncLeaseExpiresAt: null,
+                    },
+                    {
                       syncLeaseExpiresAt: {
                         lte: now,
                       },
@@ -125,8 +128,8 @@ export const scheduleGmailSync =
         return {
           success: true,
           skipped: true,
-          dispatched: 0,
           reason: "BACKGROUND_SYNC_DISABLED",
+          dispatched: 0,
         };
       }
 
@@ -135,7 +138,8 @@ export const scheduleGmailSync =
           createGmailSyncRequestedEvent({
             userId: integration.userId,
 
-            integrationId: integration.id,
+            integrationId:
+              integration.id,
 
             trigger:
               integration.consecutiveSyncFailures > 0

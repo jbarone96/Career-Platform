@@ -24,7 +24,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const origin = request.headers.get("origin");
+  const origin =
+    request.headers.get("origin");
 
   if (
     origin !==
@@ -69,6 +70,8 @@ export async function POST(request: Request) {
             )::text
           `;
 
+          const now = new Date();
+
           const updated =
             await tx.emailIntegration.updateMany({
               where: {
@@ -107,6 +110,36 @@ export async function POST(request: Request) {
             return false;
           }
 
+          await tx.emailSyncBatch.updateMany({
+            where: {
+              userId: user.id,
+              integrationId,
+
+              status: {
+                in: [
+                  "DISCOVERING",
+                  "PROCESSING",
+                ],
+              },
+            },
+
+            data: {
+              status: "CANCELLED",
+
+              activeKey: null,
+
+              nextPageToken: null,
+
+              completedAt: now,
+
+              lastErrorCode:
+                "ACCOUNT_DISCONNECTED",
+
+              lastError:
+                "Gmail account was disconnected.",
+            },
+          });
+
           await tx.emailSyncRun.updateMany({
             where: {
               userId: user.id,
@@ -116,7 +149,8 @@ export async function POST(request: Request) {
 
             data: {
               status: "FAILED",
-              completedAt: new Date(),
+
+              completedAt: now,
 
               errorCode:
                 "ACCOUNT_DISCONNECTED",
@@ -128,7 +162,9 @@ export async function POST(request: Request) {
 
           return true;
         },
+
         {
+          maxWait: 5000,
           timeout: 15000,
         },
       );
@@ -142,11 +178,14 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
-      message: "Gmail account disconnected",
+
+      message:
+        "Gmail account disconnected",
     });
   } catch (error) {
     console.error(
       "Gmail disconnection failed:",
+
       error instanceof Error
         ? error.name
         : "Unknown error",

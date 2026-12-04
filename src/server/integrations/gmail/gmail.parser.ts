@@ -4,6 +4,14 @@ import type { gmail_v1 } from "googleapis";
 
 import type { ParsedGmailMessage } from "./gmail.types";
 
+import {
+  parseGmailInternalDate,
+} from "./gmail.durable-messages";
+
+import {
+  GmailSyncError,
+} from "./gmail.sync.errors";
+
 function decodeBody(data: string): string {
   return Buffer.from(data, "base64url").toString("utf8");
 }
@@ -32,11 +40,17 @@ function extractBody(
   const plainText: string[] = [];
   const htmlText: string[] = [];
 
-  function visit(part: gmail_v1.Schema$MessagePart) {
-    if (part.filename) return;
+  function visit(
+    part: gmail_v1.Schema$MessagePart,
+  ) {
+    if (part.filename) {
+      return;
+    }
 
     if (part.body?.data) {
-      const content = decodeBody(part.body.data);
+      const content = decodeBody(
+        part.body.data,
+      );
 
       if (part.mimeType === "text/plain") {
         plainText.push(content);
@@ -63,50 +77,76 @@ function extractBody(
 export function parseGmailMessage(
   message: gmail_v1.Schema$Message,
 ): ParsedGmailMessage {
-  const headers = message.payload?.headers ?? [];
+  if (
+    typeof message.id !== "string" ||
+    message.id.trim().length === 0 ||
+    message.id.length > 256
+  ) {
+    throw new GmailSyncError(
+      "MESSAGE_PROCESSING_FAILED",
+      "Gmail returned an invalid message identifier.",
+      true,
+    );
+  }
+
+  const receivedAt =
+    parseGmailInternalDate(
+      message.internalDate,
+    );
+
+  const headers =
+    message.payload?.headers ?? [];
 
   function getHeader(name: string): string {
     return (
       headers.find(
         (header) =>
-          header.name?.toLowerCase() === name.toLowerCase(),
+          header.name?.toLowerCase() ===
+          name.toLowerCase(),
       )?.value ?? ""
     );
   }
 
   const from = getHeader("From");
-  const senderMatch = from.match(/^(.*?)<([^>]+)>$/);
+
+  const senderMatch =
+    from.match(/^(.*?)<([^>]+)>$/);
 
   const senderName = senderMatch
-    ? senderMatch[1].replace(/"/g, "").trim()
+    ? senderMatch[1]
+        .replace(/"/g, "")
+        .trim()
     : null;
 
   const senderEmail = senderMatch
-    ? senderMatch[2].trim().toLowerCase()
+    ? senderMatch[2]
+        .trim()
+        .toLowerCase()
     : from.includes("@")
       ? from.trim().toLowerCase()
       : null;
 
-  const timestamp = Number(message.internalDate);
-
-  if (
-    !message.id ||
-    !Number.isFinite(timestamp) ||
-    timestamp <= 0
-  ) {
-    throw new Error("Invalid Gmail message");
-  }
-
   return {
     id: message.id,
-    threadId: message.threadId ?? null,
-    subject: getHeader("Subject"),
+
+    threadId:
+      message.threadId ?? null,
+
+    subject:
+      getHeader("Subject"),
+
     senderName,
     senderEmail,
-    snippet: message.snippet ?? "",
+
+    snippet:
+      message.snippet ?? "",
+
     body: message.payload
-      ? extractBody(message.payload) || message.snippet || ""
+      ? extractBody(message.payload) ||
+        message.snippet ||
+        ""
       : message.snippet ?? "",
-    receivedAt: new Date(timestamp),
+
+    receivedAt,
   };
 }

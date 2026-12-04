@@ -1,5 +1,7 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+
 import { prisma } from "@/server/db/client";
 
 import type {
@@ -24,8 +26,9 @@ const TRANSACTION_OPTIONS = {
   timeout: 15000,
 };
 
-const MAX_DISCOVERY_PAGE_SIZE = 500;
+const DISCOVERY_INSERT_CHUNK_SIZE = 500;
 const MAX_QUEUE_READ_SIZE = 500;
+const MAX_PAGINATION_TOKEN_HISTORY = 10000;
 
 type Transaction = Prisma.TransactionClient;
 
@@ -253,15 +256,6 @@ function normalizeLimit(
 function normalizeMessageIds(
   messageIds: string[],
 ) {
-  if (
-    messageIds.length >
-    MAX_DISCOVERY_PAGE_SIZE
-  ) {
-    throw checkpointError(
-      "Discovery page exceeds the permitted size.",
-    );
-  }
-
   for (const id of messageIds) {
     if (
       typeof id !== "string" ||
@@ -275,6 +269,14 @@ function normalizeMessageIds(
   }
 
   return [...new Set(messageIds)];
+}
+
+function hashPaginationToken(
+  token: string,
+): string {
+  return createHash("sha256")
+    .update(token, "utf8")
+    .digest("hex");
 }
 
 function sanitizeErrorCode(
@@ -572,6 +574,44 @@ export async function saveSyncDiscoveryPage(
         );
       }
 
+      const visitedTokenHashes = new Set(
+        batch.visitedPageTokenHashes,
+      );
+
+      if (expectedPageToken !== null) {
+        visitedTokenHashes.add(
+          hashPaginationToken(
+            expectedPageToken,
+          ),
+        );
+      }
+
+      if (nextPageToken !== null) {
+        const nextTokenHash =
+          hashPaginationToken(
+            nextPageToken,
+          );
+
+        if (
+          visitedTokenHashes.has(
+            nextTokenHash,
+          )
+        ) {
+          throw checkpointError(
+            "Gmail returned a cyclic pagination checkpoint.",
+          );
+        }
+
+        if (
+          visitedTokenHashes.size >=
+          MAX_PAGINATION_TOKEN_HISTORY
+        ) {
+          throw checkpointError(
+            "Synchronization exceeded its pagination safety limit.",
+          );
+        }
+      }
+
       const discoveryComplete =
         nextPageToken === null;
 
@@ -623,21 +663,34 @@ export async function saveSyncDiscoveryPage(
         );
       }
 
-      const inserted =
-        messageIds.length > 0
-          ? await tx.emailSyncQueueItem.createMany({
-              data: messageIds.map(
-                (providerMessageId) => ({
-                  userId: lease.userId,
-                  batchId,
-                  providerMessageId,
-                  status: "PENDING",
-                }),
-              ),
+      let insertedCount = 0;
 
-              skipDuplicates: true,
-            })
-          : { count: 0 };
+      for (
+        let index = 0;
+        index < messageIds.length;
+        index += DISCOVERY_INSERT_CHUNK_SIZE
+      ) {
+        const chunk = messageIds.slice(
+          index,
+          index + DISCOVERY_INSERT_CHUNK_SIZE,
+        );
+
+        const result =
+          await tx.emailSyncQueueItem.createMany({
+            data: chunk.map(
+              (providerMessageId) => ({
+                userId: lease.userId,
+                batchId,
+                providerMessageId,
+                status: "PENDING",
+              }),
+            ),
+
+            skipDuplicates: true,
+          });
+
+        insertedCount += result.count;
+      }
 
       const updated =
         await tx.emailSyncBatch.update({
@@ -651,6 +704,10 @@ export async function saveSyncDiscoveryPage(
           data: {
             nextPageToken,
             endHistoryId,
+
+            visitedPageTokenHashes: {
+              set: [...visitedTokenHashes],
+            },
 
             discoveryPages: {
               increment: 1,
@@ -671,11 +728,11 @@ export async function saveSyncDiscoveryPage(
 
       return {
         batch: updated,
-        inserted: inserted.count,
+        inserted: insertedCount,
 
         duplicates:
           messageIds.length -
-          inserted.count,
+          insertedCount,
 
         discoveryComplete,
       };
@@ -735,6 +792,10 @@ export async function restartSyncDiscovery(
           discoveryCompletedAt: null,
 
           discoveryPages: 0,
+
+          visitedPageTokenHashes: {
+            set: [],
+          },
 
           lastErrorCode: null,
           lastError: null,
