@@ -1,42 +1,62 @@
 import { NextResponse } from "next/server";
 
-import { prisma } from "@/server/db/client";
-import { getCurrentUser } from "@/server/auth/session";
+import {
+  getCurrentUser,
+} from "@/server/auth/session";
+
+import {
+  getGmailIntegrationStatus,
+} from "@/server/integrations/gmail/gmail.status";
+
+const responseHeaders = {
+  "Cache-Control":
+    "private, no-store, max-age=0",
+};
 
 export async function GET() {
   const user = await getCurrentUser();
 
   if (!user?.id) {
     return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401 },
+      {
+        error: "Unauthorized",
+      },
+      {
+        status: 401,
+        headers: responseHeaders,
+      },
     );
   }
 
-  const integrations =
-    await prisma.emailIntegration.findMany({
-      where: {
-        userId: user.id,
-        provider: "GMAIL",
-      },
-      select: {
-        id: true,
-        email: true,
-        provider: true,
-        status: true,
-        lastSyncedAt: true,
-        createdAt: true,
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
-    });
+  try {
+    const status =
+      await getGmailIntegrationStatus(
+        user.id,
+      );
 
-  return NextResponse.json({
-    connected: integrations.some(
-      (integration) =>
-        integration.status === "ACTIVE",
-    ),
-    integrations,
-  });
+    return NextResponse.json(
+      status,
+      {
+        headers: responseHeaders,
+      },
+    );
+  } catch (error) {
+    console.error(
+      "Gmail status retrieval failed:",
+      error instanceof Error
+        ? error.name
+        : "Unknown error",
+    );
+
+    return NextResponse.json(
+      {
+        error:
+          "Unable to retrieve Gmail synchronization status.",
+      },
+      {
+        status: 500,
+        headers: responseHeaders,
+      },
+    );
+  }
 }
