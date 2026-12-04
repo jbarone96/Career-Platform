@@ -110,55 +110,60 @@ export async function POST(request: Request) {
             return false;
           }
 
-          await tx.emailSyncBatch.updateMany({
-            where: {
-              userId: user.id,
-              integrationId,
+          // Preserve unfinished durable batches.
+          //
+          // Disconnecting invalidates credentials
+          // and worker ownership, but must not
+          // discard synchronization coverage.
+          //
+          // Reconnecting the same Gmail account
+          // can resume the existing batch.
+          //
+          // The discovery engine handles expired
+          // history cursors and pagination tokens.
 
-              status: {
-                in: [
-                  "DISCOVERING",
-                  "PROCESSING",
-                ],
+          const runningRuns =
+            await tx.emailSyncRun.findMany({
+              where: {
+                userId: user.id,
+                integrationId,
+                status: "RUNNING",
               },
-            },
 
-            data: {
-              status: "CANCELLED",
+              select: {
+                id: true,
+                startedAt: true,
+              },
+            });
 
-              activeKey: null,
+          for (const run of runningRuns) {
+            await tx.emailSyncRun.updateMany({
+              where: {
+                id: run.id,
+                userId: user.id,
+                integrationId,
+                status: "RUNNING",
+              },
 
-              nextPageToken: null,
+              data: {
+                status: "FAILED",
 
-              completedAt: now,
+                completedAt: now,
 
-              lastErrorCode:
-                "ACCOUNT_DISCONNECTED",
+                durationMs: Math.max(
+                  0,
+                  now.getTime() -
+                    run.startedAt.getTime(),
+                ),
 
-              lastError:
-                "Gmail account was disconnected.",
-            },
-          });
+                errorCode:
+                  "ACCOUNT_DISCONNECTED",
 
-          await tx.emailSyncRun.updateMany({
-            where: {
-              userId: user.id,
-              integrationId,
-              status: "RUNNING",
-            },
-
-            data: {
-              status: "FAILED",
-
-              completedAt: now,
-
-              errorCode:
-                "ACCOUNT_DISCONNECTED",
-
-              errorMessage:
-                "Gmail account was disconnected.",
-            },
-          });
+                errorMessage:
+                  "Gmail account was disconnected during synchronization.",
+              },
+            });
+          }
 
           return true;
         },
